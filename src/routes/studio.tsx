@@ -58,6 +58,7 @@ import {
   planProcessing,
   REVERB_PROBE,
   reverbSendFor,
+  startingBalance,
   TARGET_LUFS,
   type ReportLine,
 } from "@/lib/auto-master";
@@ -568,8 +569,14 @@ function StudioPage() {
         const inputTrimDb = buf
           ? Math.round(clamp(-18 - analyzeSignal(buf).vocalLevelDb, -24, 24) * 10) / 10
           : 0;
-        mixRef.current = { ...mixRef.current, inputTrimDb };
-        setMix((m) => ({ ...m, inputTrimDb }));
+        // Opening balance, measured: the voice a little over the playback (see startingBalance).
+        const backingBuf = sources.backingUrl ? chain.backingPlayer.buffer.get() : undefined;
+        const balance =
+          buf && backingBuf && sources.stems
+            ? startingBalance(loudnessOf(buf).lufs, loudnessOf(backingBuf).lufs)
+            : {};
+        mixRef.current = { ...mixRef.current, inputTrimDb, ...balance };
+        setMix((m) => ({ ...m, inputTrimDb, ...balance }));
         applyMix(chain, mixRef.current, sources.stems);
         const dur = chain.player.buffer.duration || 0;
         durationRef.current = dur;

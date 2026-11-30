@@ -503,7 +503,7 @@ const smoothstep = (lo: number, hi: number, x: number) => {
  *  - voiced frames between notes in one phrase (glides, passing pitches) take a shift interpolated
  *    from the notes either side, and the ends of a phrase hold its nearest note's — so a phrase
  *    is moved as one continuous line, with no jump back to the untouched voice mid-word;
- *  - the shift moves between notes with a retune-speed time constant (~10ms at the 0.85-0.9 AI
+ *  - the shift moves between notes with a retune-speed time constant (~5ms at the 0.93-0.95 AI
  *    mastering uses, slower below), so note changes are quick but still glide.
  * A phrase whose shift never reaches MIN_CORRECTION isn't touched at all. `active` marks the
  * frames being moved.
@@ -670,16 +670,16 @@ const DRIFT_RADIUS_SEC = 0.06;
 /** How much of a note's fast movement (vibrato, wobble — what's left after drift) is taken out at
  * AI mastering's strength. 0.3 left the tuning inaudible: measured on the owner's real takes, only
  * about half of each note landed within 15 cents of it, with ~16 cents of wobble left, and they
- * heard no autotune at all (2026-11-30). At 0.7 notes sit locked on pitch — the sound of a tuned
- * pop lead (~75% within 15 cents, ~10 cents of wobble) — while a trace of vibrato keeps it a
- * voice. Short of 1, the flat, robotic hard-tune at the top of the slider. (The "pulled" words
+ * heard no autotune at all (2026-11-30), and at 0.7 still asked for "a little more". At 0.85
+ * notes sit locked on pitch — the sound of a tuned pop lead (68-85% within 15 cents at AI
+ * mastering's strength, ~8 cents of wobble) — while a trace of vibrato keeps it a voice. Short of 1, the flat, robotic hard-tune at the top of the slider. (The "pulled" words
  * once blamed on narrowing were notes aimed at the wrong target — fixed by the singer offset.) */
-const TIGHT_MAX = 0.7;
+const TIGHT_MAX = 0.85;
 /** Drift and narrowing ease in over a note's first 50ms — its scoop/attack, the singer's own. */
 const ATTACK_SEC = 0.05;
 
-/** Strength where hard-tune starts fading in (see shiftTrack). Above AI mastering's 0.8-0.9, so its
- * correction stays transparent; the slider's last stretch is the effect. */
+/** Strength where hard-tune starts fading in (see shiftTrack). AI mastering's 0.93-0.95 takes only
+ * a little of it — faster, firmer note changes — the slider's last stretch is the full effect. */
 const HARD_TUNE_FROM = 0.9;
 /** Semitones: in hard-tune, how much closer another note must be before the snap moves to it. */
 const HARD_TUNE_HYSTERESIS = 0.2;

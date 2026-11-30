@@ -18,16 +18,17 @@ export type ReportLine = { key: string; values?: Record<string, string | number>
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
-/** An audibly tuned pop lead, short of the robotic hard-tune at the top of the slider: 85%, or 90%
+/** An audibly tuned pop lead, short of the robotic hard-tune at the top of the slider: 93%, or 95%
  * on a clearly pitchy take. At these strengths every note's center lands on its target, its drift
- * is pulled in and most of its vibrato is taken out at a ~10ms retune speed — the owner heard the
- * earlier, transparent 80% as no autotune at all — while note attacks stay as sung
+ * is pulled in and most of its vibrato is taken out at a fast retune speed — the owner heard the
+ * earlier, transparent 80% as no autotune at all, and 85% as "a little more, please" — while note
+ * attacks stay as sung
  * (see shiftTrack in pitch-correct.ts). Every sung take gets it, however well it
  * measured — no take is dead-on everywhere, and whatever it did measure lands exactly on the note.
  * Only a take with little sustained pitch (spoken word, rap) is left alone. */
 export function pitchStrengthFor(pitch: PitchProfile): number {
   if (pitch.voicedRatio < 0.15 || pitch.noteCount < 3) return 0;
-  return pitch.avgAbsCents > 30 ? 0.9 : 0.85;
+  return pitch.avgAbsCents > 30 ? 0.95 : 0.93;
 }
 
 export function planProcessing({
@@ -262,4 +263,22 @@ export function planLevels({
     settings: { ...base, vocalVolume: vocalPct, playbackVolume: playbackPct, gainDb },
     gapDb,
   };
+}
+
+/**
+ * The vocal/playback balance a take opens with, before any mastering: the voice measured
+ * STARTING_GAP_LU over the backing. Fixed slider positions (115/95) left it to chance — Studio
+ * plays the take at its raw level, typically −18 to −21 LUFS off a phone, against karaoke
+ * backings mastered to −14 to −16.5, so the playback came out 4-5 LU over the singing. AI
+ * mastering later sets its own balance (planLevels).
+ */
+const STARTING_GAP_LU = 2;
+export function startingBalance(
+  vocalLufs: number,
+  backingLufs: number,
+): { vocalVolume: number; playbackVolume: number } {
+  const ratio = 10 ** ((STARTING_GAP_LU - (vocalLufs - backingLufs)) / 20);
+  const vocalVolume = Math.round(clamp(115 * Math.sqrt(ratio), 60, 160));
+  const playbackVolume = Math.round(clamp(vocalVolume / ratio, 20, 120));
+  return { vocalVolume, playbackVolume };
 }
