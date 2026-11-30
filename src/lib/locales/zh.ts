@@ -320,7 +320,7 @@ export const zh = {
     reportReverb:
       "板式混响——衰减 {{tail}} 秒，预延迟 {{pre}} 毫秒，比人声低 {{lu}} LU，让人感受到而非听出来",
     reportReverbRaw: "保留了房间本身的氛围——只加了一点板式混响，比人声低 {{lu}} LU",
-    reportNoDelay: "未添加回声——它会让连贯的歌词变糊；如需要，可在手动母带中自行添加",
+    reportDelay: "合拍的轻微回声（{{ms}} ms），比人声低 {{lu}} LU——增加纵深，又不让歌词变糊",
     reportLeveler: "第二级慢速压缩再压 {{db}} dB——让整句更均匀，流行人声的两级压缩链",
     reportRide: "乐句电平调整：轻的句子提升、响的降低，压缩前最多 {{db}} dB",
     reportBreaths: "{{count}} 处响亮的换气声已调小（保留，只是更轻）",

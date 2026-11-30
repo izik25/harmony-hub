@@ -326,8 +326,8 @@ export const ko = {
     reportReverb:
       "플레이트 리버브 — 잔향 {{tail}}초, 프리딜레이 {{pre}} ms, 목소리보다 {{lu}} LU 아래로 측정되어 들리기보다 느껴지게",
     reportReverbRaw: "방 본연의 울림을 살렸어요 — 플레이트는 아주 살짝, 목소리보다 {{lu}} LU 아래",
-    reportNoDelay:
-      "에코는 넣지 않았어요 — 이어지는 가사를 뭉개기 때문이에요. 원하면 수동 마스터링에서 직접 추가하세요",
+    reportDelay:
+      "박자에 맞춘 가벼운 에코 ({{ms}} ms), 목소리보다 {{lu}} LU 아래 — 가사를 뭉개지 않고 깊이를 더해요",
     reportLeveler: "두 번째 느린 컴프로 {{db}} dB 더 — 소절 전체를 고르게, 팝 보컬의 2단 체인",
     reportRide: "소절 볼륨 조정: 작은 소절은 올리고 큰 소절은 내림, 컴프 전에 최대 {{db}} dB",
     reportBreaths: "큰 숨소리 {{count}}개를 줄였어요 (지우지 않고 조용하게)",

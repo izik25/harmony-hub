@@ -330,8 +330,8 @@ export const tr = {
       "Plate reverb — {{tail}} sn sönüm, {{pre}} ms pre-delay, sesinin {{lu}} LU altında ölçüldü; duyulmaz, hissedilir",
     reportReverbRaw:
       "Odanın doğal ambiyansı korundu — sadece biraz plate, sesinin {{lu}} LU altında",
-    reportNoDelay:
-      "Eko eklenmedi — akan sözleri bulanıklaştırır; istersen Manuel mastering'den elle ekle",
+    reportDelay:
+      "Ritme oturan hafif eko ({{ms}} ms), sesinin {{lu}} LU altında — sözleri bulanıklaştırmadan derinlik katar",
     reportLeveler:
       "İkinci, yavaş kompresörle {{db}} dB daha — tüm cümleleri dengeler, pop vokalin iki aşamalı zinciri",
     reportRide:

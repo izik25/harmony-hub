@@ -331,8 +331,8 @@ export const pt = {
       "Reverb de placa — {{tail}} s de decaimento, {{pre}} ms de pré-delay, medido {{lu}} LU abaixo da sua voz para ser sentido, não ouvido",
     reportReverbRaw:
       "A ambiência natural do seu ambiente foi mantida — só um toque de placa, {{lu}} LU abaixo da sua voz",
-    reportNoDelay:
-      "Nenhum eco adicionado — ele embaralha letras corridas; adicione à mão na Masterização manual se quiser",
+    reportDelay:
+      "Um toque de eco no tempo ({{ms}} ms), {{lu}} LU abaixo da sua voz — dá profundidade sem embaralhar a letra",
     reportLeveler:
       "Segundo compressor lento para mais {{db}} dB — iguala frases inteiras, a cadeia de dois estágios de um vocal pop",
     reportRide:

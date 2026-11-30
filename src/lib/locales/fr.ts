@@ -334,8 +334,8 @@ export const fr = {
       "Réverb à plaque — {{tail}} s de déclin, {{pre}} ms de pré-délai, mesurée {{lu}} LU sous ta voix pour qu'on la ressente sans l'entendre",
     reportReverbRaw:
       "L'ambiance naturelle de ta pièce est conservée — juste une touche de plaque, {{lu}} LU sous ta voix",
-    reportNoDelay:
-      "Pas d'écho ajouté — il brouille les paroles rapides ; ajoute-le à la main dans le Mastering manuel si tu le veux",
+    reportDelay:
+      "Une touche d'écho en rythme ({{ms}} ms), {{lu}} LU sous ta voix — de la profondeur sans brouiller les paroles",
     reportLeveler:
       "Second compresseur lent pour {{db}} dB de plus — égalise des phrases entières, la chaîne à deux étages d'une voix pop",
     reportRide:

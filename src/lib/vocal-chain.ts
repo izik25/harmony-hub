@@ -226,7 +226,8 @@ export type VocalChain = {
   delaySend: Tone.Gain;
   delayHighpass: Tone.Filter;
   delayLowpass: Tone.Filter;
-  delay: Tone.FeedbackDelay;
+  delay: Tone.PingPongDelay;
+  delayToReverb: Tone.Gain;
   /** null when built without it — see buildChain. */
   doubler: Doubler | null;
   throwFx: ThrowFx | null;
@@ -303,16 +304,22 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
   const outputTrim = new Tone.Gain(1);
 
   // Sends, filtered on the way in: no lows (muddy, boomy tails) and no top end (sibilance smeared
-  // into the tail). Plate reverb 400Hz-8kHz; delay repeats 200Hz-5kHz so they sit behind the voice.
+  // into the tail). Plate reverb 400Hz-8kHz.
   const rawContext = Tone.getContext().rawContext as unknown as BaseAudioContext;
   const reverbSendHighpass = new Tone.Filter({ type: "highpass", frequency: 400 });
   const reverbSendLowpass = new Tone.Filter({ type: "lowpass", frequency: 8000 });
   const reverbConvolver = new Tone.Convolver(generateImpulseResponse(rawContext));
   const reverbWet = new Tone.Gain(0);
+  // Echo as a studio space, not a repeat of the words: a ping-pong delay whose repeats alternate
+  // left and right (never on the centered voice), band-limited to 400Hz-2.5kHz so they carry the
+  // vowels' color but none of the consonants that make a repeat read as the word again, and fed
+  // into the plate too, so each repeat blurs into the room. The bright, centered mono echo this
+  // replaces was heard as "a late repeat at the end of every word".
   const delaySend = new Tone.Gain(0);
-  const delayHighpass = new Tone.Filter({ type: "highpass", frequency: 200 });
-  const delayLowpass = new Tone.Filter({ type: "lowpass", frequency: 5000 });
-  const delay = new Tone.FeedbackDelay({ delayTime: 0.375, feedback: 0.2, maxDelay: 2, wet: 1 });
+  const delayHighpass = new Tone.Filter({ type: "highpass", frequency: 400 });
+  const delayLowpass = new Tone.Filter({ type: "lowpass", frequency: 2500, rolloff: -24 });
+  const delay = new Tone.PingPongDelay({ delayTime: 0.375, feedback: 0.3, maxDelay: 2, wet: 1 });
+  const delayToReverb = new Tone.Gain(0.5);
 
   // The doubler and throws run nodes (pitch-shift LFOs, a feedback delay) even with their sends at
   // zero — over twice the render time on its own — so an offline render that doesn't use them
@@ -354,6 +361,7 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
   outputTrim.fan(vocalBus, reverbSendHighpass, delaySend);
   reverbSendHighpass.chain(reverbSendLowpass, reverbConvolver, reverbWet, vocalBus);
   delaySend.chain(delayHighpass, delayLowpass, delay, vocalBus);
+  delay.chain(delayToReverb, reverbSendHighpass);
   if (doubler) {
     outputTrim.connect(doubler.send);
     doubler.wet.connect(vocalBus);
@@ -400,6 +408,7 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
     delayHighpass,
     delayLowpass,
     delay,
+    delayToReverb,
     doubler,
     throwFx,
     vocalBus,

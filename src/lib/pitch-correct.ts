@@ -405,7 +405,15 @@ function retargetForSinger(
     );
     note.targetSemis = intended;
     note.residual = meant - intended;
-    note.confidence = 1 - 0.7 * smoothstep(AMBIGUOUS_FROM, 0.48, Math.abs(note.residual));
+    // Only ambiguous if the note on the other side was a real option too: with the song's scale
+    // known, a note near halfway between an in-key note and an out-of-key one was going for the
+    // in-key one, so it's tuned in full rather than left audibly off.
+    const rival = Math.round(intended + Math.sign(note.residual));
+    const rivalInKey = !scale || scale.includes((((rival + 9) % 12) + 12) % 12);
+    note.confidence =
+      rivalInKey || Math.abs(note.residual) > 0.5
+        ? 1 - 0.7 * smoothstep(AMBIGUOUS_FROM, 0.48, Math.abs(note.residual))
+        : 1;
   }
   return bias;
 }
@@ -479,23 +487,23 @@ const smoothstep = (lo: number, hi: number, x: number) => {
 
 /**
  * Per-frame pitch shift (semitones) for a take — the tight, polished tuning of a modern pop lead
- * (an Auto-Tune retune speed of ~20-40ms with the singer's vibrato kept, or Melodyne with pitch
+ * (an Auto-Tune retune speed of ~10ms with most of the vibrato taken out, or Melodyne with pitch
  * center at 100% and drift pulled in), not "snap every frame to the grid," which is the robotic
  * effect:
  *  - each note's center is moved onto its target — all the way from FULL_CENTER_AT strength up,
  *    proportionally below it — phased in from ~1 cent off, fully by ~5, so every take comes out on
  *    the grid;
- *  - short notes (runs, melisma, ~60-120ms) get 70-100%: a fast passage left out of tune is what
+ *  - short notes (runs, melisma, ~60-150ms) get 75-100%: a fast passage left out of tune is what
  *    kept a phone take sounding untuned;
- *  - slow wandering within a note (drift, smoothed over ±100ms — about one 5-6Hz vibrato cycle,
- *    so vibrato averages out of it) is pulled back toward the note's center (up to DRIFT_MAX);
+ *  - slow wandering within a note (drift, smoothed over ±60ms) is pulled back toward the note's
+ *    center (up to DRIFT_MAX);
  *  - what's faster than that — vibrato, wobble — is narrowed by TIGHT_MAX (the "locked" sound of a
  *    tuned pop vocal) but kept, so the voice still moves like a voice;
  *  - drift and narrowing are eased in over each note's first ATTACK_SEC, the scoop into it;
  *  - voiced frames between notes in one phrase (glides, passing pitches) take a shift interpolated
  *    from the notes either side, and the ends of a phrase hold its nearest note's — so a phrase
  *    is moved as one continuous line, with no jump back to the untouched voice mid-word;
- *  - the shift moves between notes with a retune-speed time constant (~25ms at the 0.8-0.9 AI
+ *  - the shift moves between notes with a retune-speed time constant (~10ms at the 0.85-0.9 AI
  *    mastering uses, slower below), so note changes are quick but still glide.
  * A phrase whose shift never reaches MIN_CORRECTION isn't touched at all. `active` marks the
  * frames being moved.
@@ -532,7 +540,7 @@ function shiftTrack(
   for (const note of notes) {
     const { semis } = note;
     const error = note.targetSemis - note.centerSemis;
-    const lengthScale = 0.5 + 0.5 * smoothstep(0.06, 0.15, semis.length * frameSec);
+    const lengthScale = 0.75 + 0.25 * smoothstep(0.06, 0.15, semis.length * frameSec);
     // An uncertain note keeps the singer's steady offset correction but only part of the rest.
     const sureError = error + (1 - note.confidence) * note.residual;
     const centerShift =
@@ -631,7 +639,7 @@ function shiftTrack(
     }
   }
 
-  const retuneMs = (60 - 45 * strength) * (1 - hard) + 0.5 * hard;
+  const retuneMs = (48 - 45 * strength) * (1 - hard) + 0.5 * hard;
   const alpha = 1 - Math.exp(-(frameSec * 1000) / retuneMs);
   const shifts = new Float32Array(n);
   let state = 0;
@@ -654,18 +662,19 @@ const MIN_CORRECTION = 0.02;
  * out of tune to a listener, so the correction never registered. */
 const FULL_CENTER_AT = 0.7;
 /** Drift: how much of a note's slow wander away from its center is pulled back (DRIFT_MAX, reached
- * at FULL_DRIFT_AT strength), smoothed over ±100ms — a ~200ms window spans about one cycle of a
- * 5-6Hz vibrato, so vibrato averages out of it while a slip that lasts a fifth of a second or more
- * shows up nearly in full. */
-const DRIFT_MAX = 0.85;
+ * at FULL_DRIFT_AT strength), smoothed over ±60ms — what's slower than about one vibrato cycle is
+ * pulled back in full, what's faster is the vibrato TIGHT_MAX handles. */
+const DRIFT_MAX = 1;
 const FULL_DRIFT_AT = 0.8;
-const DRIFT_RADIUS_SEC = 0.1;
+const DRIFT_RADIUS_SEC = 0.06;
 /** How much of a note's fast movement (vibrato, wobble — what's left after drift) is taken out at
- * AI mastering's strength — notes that sit steadier while still moving like a voice. At 0.5
- * (about what Auto-Tune at a ~20ms retune speed does to a vibrato) it also flattened the singer's
- * deliberate ornaments, heard as words being "pulled"; 0.3 steadies the wobble and leaves the
- * expression. Kept well short of 1, the flat, robotic hard-tune. */
-const TIGHT_MAX = 0.3;
+ * AI mastering's strength. 0.3 left the tuning inaudible: measured on the owner's real takes, only
+ * about half of each note landed within 15 cents of it, with ~16 cents of wobble left, and they
+ * heard no autotune at all (2026-11-30). At 0.7 notes sit locked on pitch — the sound of a tuned
+ * pop lead (~75% within 15 cents, ~10 cents of wobble) — while a trace of vibrato keeps it a
+ * voice. Short of 1, the flat, robotic hard-tune at the top of the slider. (The "pulled" words
+ * once blamed on narrowing were notes aimed at the wrong target — fixed by the singer offset.) */
+const TIGHT_MAX = 0.7;
 /** Drift and narrowing ease in over a note's first 50ms — its scoop/attack, the singer's own. */
 const ATTACK_SEC = 0.05;
 

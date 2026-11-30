@@ -18,16 +18,16 @@ export type ReportLine = { key: string; values?: Record<string, string | number>
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
-/** Pitch-editor guidance is to start around 80% correction and adjust by ear — enough that every
- * note lands in tune, not so much that the voice turns robotic. A clearly pitchy take gets 90%.
- * At these strengths every note's center lands on its target, most of its drift is pulled in and
- * its vibrato is narrowed to about half — a pop retune speed — while note attacks stay as sung
+/** An audibly tuned pop lead, short of the robotic hard-tune at the top of the slider: 85%, or 90%
+ * on a clearly pitchy take. At these strengths every note's center lands on its target, its drift
+ * is pulled in and most of its vibrato is taken out at a ~10ms retune speed — the owner heard the
+ * earlier, transparent 80% as no autotune at all — while note attacks stay as sung
  * (see shiftTrack in pitch-correct.ts). Every sung take gets it, however well it
  * measured — no take is dead-on everywhere, and whatever it did measure lands exactly on the note.
  * Only a take with little sustained pitch (spoken word, rap) is left alone. */
 export function pitchStrengthFor(pitch: PitchProfile): number {
   if (pitch.voicedRatio < 0.15 || pitch.noteCount < 3) return 0;
-  return pitch.avgAbsCents > 30 ? 0.9 : 0.8;
+  return pitch.avgAbsCents > 30 ? 0.9 : 0.85;
 }
 
 export function planProcessing({
@@ -49,7 +49,9 @@ export function planProcessing({
   /** Where the reverb should sit under the dry voice, LU. */
   reverbTargetLu: number;
   reverbReport: (lu: number) => ReportLine;
-  /** Where the echo should sit under the dry voice, LU — null for no echo. */
+  /** Where the echo should sit under the dry voice, LU. */
+  delayTargetLu: number;
+  delayReport: (lu: number) => ReportLine;
 } {
   const v = song.vocal.bands;
   const density = song.backing?.density ?? 0.5;
@@ -79,23 +81,27 @@ export function planProcessing({
   const deEssHz = lowHz && lowHz > 165 ? 7500 : 6000;
   report.push({ key: "studio.reportDeEss", values: { hz: deEssHz, db: round1(deEssGr) } });
 
-  // Compression in two stages, the way a pop lead is compressed: a fast 3.5:1 for 3-5dB on the
+  // Compression in two stages, the way a pop lead is compressed: a fast 3.5:1 for 4-6dB on the
   // loud phrases (more the more unevenly the take was sung), then a slow opto-style leveler for a
-  // steady ~2.5dB more that evens out whole phrases — two moderate stages sound smoother than one
+  // steady ~3dB more that evens out whole phrases — two moderate stages sound smoother than one
   // working hard. The phrase riding in vocal prep (vocal-prep.ts) has already closed part of the
   // gap between soft and loud lines before either.
-  const compGr = clamp(3 + (song.vocal.phraseSpreadDb - 8) * 0.2, 3, 5);
+  const compGr = clamp(4 + (song.vocal.phraseSpreadDb - 8) * 0.2, 4, 6);
   report.push({ key: "studio.reportComp", values: { db: round1(compGr) } });
-  const levelerGr = 2.5;
+  const levelerGr = 3;
   report.push({ key: "studio.reportLeveler", values: { db: levelerGr } });
 
-  // Presence (~3kHz): +1-3dB where the voice lacks it, plus a little more where the arrangement is
-  // itself presence-heavy relative to the voice (that's where it would cover the words).
+  // Presence (~3kHz): the forward, "in the speakers" lift every produced pop lead has — a +1.5dB
+  // baseline, more (up to +4) where the voice lacks it or where the arrangement is itself
+  // presence-heavy relative to the voice (that's where it would cover the words). Only an
+  // already-sharp take gets less.
   const presenceTilt = -11 - (v.presence - v.body);
   const maskShape = song.backing
     ? song.backing.bands.presence - song.backing.bands.body - (v.presence - v.body)
     : 0;
-  const presenceDb = round1(clamp(presenceTilt * 0.4 + clamp(maskShape * 0.15, 0, 1.5), -2, 3));
+  const presenceDb = round1(
+    clamp(1.5 + presenceTilt * 0.4 + clamp(maskShape * 0.15, 0, 1.5), -1.5, 4),
+  );
   if (presenceDb >= 0.5) {
     report.push({
       key: maskShape > 2 ? "studio.reportMasking" : "studio.reportPresence",
@@ -105,34 +111,34 @@ export function planProcessing({
     report.push({ key: "studio.reportPresenceCut", values: { db: -presenceDb } });
   }
 
-  // Air (10kHz+ shelf): +1-3dB on a dull take; never brighten an already-sibilant one.
-  let airDb = clamp((-12 - (v.air - v.presence)) * 0.4, -2, 3);
-  if (sibilanceExcess > 2) airDb = Math.min(airDb, 0.5);
+  // Air (10kHz+ shelf): the expensive-mic sheen of a studio vocal — +2dB baseline, up to +4 on a
+  // dull take (the de-esser in front keeps it from turning into "s" sounds); only +1 on an
+  // already-sibilant take.
+  let airDb = clamp(2 + (-12 - (v.air - v.presence)) * 0.4, -2, 4);
+  if (sibilanceExcess > 2) airDb = Math.min(airDb, 1);
   airDb = round1(airDb);
   if (airDb >= 0.5) report.push({ key: "studio.reportAir", values: { db: airDb } });
   else if (airDb <= -0.5) report.push({ key: "studio.reportDarken", values: { db: -airDb } });
 
-  // Saturation: subtle, for density. Kept low even on a model-cleaned take — it's distortion, and
-  // on a phone take it reads as grain before it reads as warmth; a clean studio vocal is clean.
-  const warmth = isClean ? 15 : 10;
+  // Saturation: parallel tanh for density and warmth — the analog-chain glue that keeps a clean
+  // take from sounding thin and flat. Lower on a raw take, where it also brings up the room.
+  const warmth = isClean ? 30 : 18;
   report.push({ key: "studio.reportWarmth" });
 
-  // Plate reverb: short tails (≈1.6s for a slow song down to 1.0s for a fast one — the lower
-  // half of the usual pop range, since a long tail on a phone take reads as echo), 20-40ms
-  // pre-delay so each word starts dry. How much is not guessed from a dial position: Studio renders
-  // the take with and without it and sets the send so the reverb lands at a fixed loudness under
-  // the dry voice (see reverbSendFor) — subtle, a little more over a sparse arrangement. A raw
-  // take already carries its own room, so it gets far less.
+  // Plate reverb: ≈2.0s for a slow song down to 1.3s for a fast one — the usual pop vocal plate —
+  // with 20-40ms pre-delay so each word starts dry. How much is not guessed from a dial position:
+  // Studio renders the take with and without it and sets the send so the reverb lands at a fixed
+  // loudness under the dry voice (see reverbSendFor).
   const bpm = song.tempoBpm;
-  const tail = bpm ? clamp(1.6 - (bpm - 75) * 0.015, 1.0, 1.6) : 1.3;
+  const tail = bpm ? clamp(2.0 - (bpm - 75) * 0.015, 1.3, 2.0) : 1.6;
   const preDelay = bpm ? clamp(60 / bpm / 16, 0.02, 0.04) : 0.03;
-  // Subtle on purpose: listening tests have favored reverb as loud as ~9 LU under the dry voice,
-  // but the voice is the product. When the export was mono, with a hissy noise tail folded onto
-  // the center, anything over ~−25 LU read as "too much reverb"; the decorrelated stereo plate
-  // spreads to the sides around the voice instead of over it, so it carries more space at the same
-  // clarity — −25 LU over a dense arrangement up to −22 over a sparse one, where it's most exposed
-  // yet also most needed to fill the gaps.
-  const reverbTargetLu = isClean ? -25 + (1 - density) * 3 : -30;
+  // Audible on purpose: at −25 LU the owner heard no effect at all — "flat, nothing studio on the
+  // voice" (2026-11-30). Listening tests have favored reverb as loud as ~9 LU under the dry voice;
+  // this lands it at −18 LU over a dense arrangement up to −15 over a sparse one, where it's most
+  // exposed yet also most needed to fill the gaps. The decorrelated stereo plate spreads to the
+  // sides around the voice instead of over it, so the words stay clear. A raw take already carries
+  // its own room, so it gets less.
+  const reverbTargetLu = isClean ? -18 + (1 - density) * 3 : -24;
   const tailText = tail.toFixed(1);
   const preMs = Math.round(preDelay * 1000);
   const reverbReport = (lu: number): ReportLine => {
@@ -143,14 +149,21 @@ export function planProcessing({
       : { key: "studio.reportReverb", values };
   };
 
-  // No echo, delay throws or doubler from AI mastering — all three were tried here and heard as
-  // worse, not better: the ambience delay and the throws came back as a late repeat of each word's
-  // end, and the doubler's copies, 15-22ms behind the voice, blurred its consonants. A clean studio
-  // lead is dry, centered and focused; the space comes from the plate alone. Their times are still
-  // set to the tempo (a dotted eighth, a quarter), so turning them up by hand lands on the beat.
+  // Echo: the general studio echo around the voice — the dark stereo ping-pong in the chain
+  // (vocal-chain.ts), a dotted eighth of the tempo so its repeats land on the groove, measured in
+  // like the reverb (−24 LU under the voice over a dense arrangement up to −21 over a sparse one;
+  // a raw take, which already carries its own room, −29). No delay throws on line ends and no
+  // doubler: the throws came back as a late repeat of each word's end, and the doubler's 15-22ms
+  // copies blurred consonants (2026-11-27). The throw time is still set to the tempo, so turning
+  // them up by hand lands on the beat.
   const delayTime = bpm ? clamp((60 / bpm) * 0.75, 0.25, 0.6) : base.delayTime;
   const throwTime = bpm ? clamp(60 / bpm, 0.3, 0.8) : base.throwTime;
-  report.push({ key: "studio.reportNoDelay" });
+  const delayTargetLu = isClean ? -24 + (1 - density) * 3 : -29;
+  const delayMs = Math.round(delayTime * 1000);
+  const delayReport = (lu: number): ReportLine => ({
+    key: "studio.reportDelay",
+    values: { ms: delayMs, lu: Math.round(-lu) },
+  });
 
   return {
     settings: {
@@ -172,7 +185,8 @@ export function planProcessing({
       reverb: REVERB_PROBE,
       reverbSize: Math.round(((tail - 0.6) / 1.8) * 100),
       preDelay: Math.round(preDelay * 1000) / 1000,
-      delay: 0,
+      // A probe level; the real send is measured in (reverbSendFor).
+      delay: REVERB_PROBE,
       delayTime: Math.round(delayTime * 1000) / 1000,
       width: 0,
       throws: 0,
@@ -181,6 +195,8 @@ export function planProcessing({
     report,
     reverbTargetLu,
     reverbReport,
+    delayTargetLu,
+    delayReport,
   };
 }
 
@@ -189,7 +205,7 @@ export const REVERB_PROBE = 30;
 /** The reverb send that puts the reverb at `targetLu` relative to the dry voice, given that the
  * send at REVERB_PROBE measured `probeLu` — the send is linear, so loudness moves 20·log10 with it. */
 export function reverbSendFor(probeLu: number, targetLu: number): number {
-  return Math.round(clamp(REVERB_PROBE * 10 ** ((targetLu - probeLu) / 20), 0, 60));
+  return Math.round(clamp(REVERB_PROBE * 10 ** ((targetLu - probeLu) / 20), 0, 100));
 }
 
 /** Streaming services normalize to about −14 LUFS with true peak under −1dB; mastering to that

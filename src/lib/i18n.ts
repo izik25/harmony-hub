@@ -334,7 +334,7 @@ const en = {
     stageAnalyze: "Analyzing the song — key, tempo, spectrum",
     reportLoudnessFinal:
       "Final check: {{lufs}} LUFS, peak {{peak}} dB (streaming standard: −14 LUFS, peak under −1 dB)",
-    reportWarmth: "Subtle harmonic saturation for warmth and density",
+    reportWarmth: "Analog-style saturation for warmth and density",
     reportDeEss: "De-esser at {{hz}} Hz — about {{db}} dB off harsh “s” sounds",
     stageVerify: "Rendering the mix and measuring it",
     stageTune: "Tuning your notes to the song's scale",
@@ -350,7 +350,7 @@ const en = {
     reportTuning:
       "The track is tuned {{cents}} cents away from standard pitch — your notes are tuned to the track itself",
     reportPitchFixed:
-      "Pitch: {{off}} of {{notes}} notes were off — average {{before}} → {{after}} cents (every note brought onto its pitch, slips pulled back, vibrato tightened but kept — the polished pop tuning)",
+      "Pitch: {{off}} of {{notes}} notes were off — average {{before}} → {{after}} cents (every note brought onto its pitch, slips pulled back, vibrato mostly locked — the tuned pop sound)",
     reportPitchOk: "Pitch is accurate — left untouched",
     reportLowCut: "Low cut at {{hz}} Hz — just under your lowest note",
     reportBalance: "Voice placed {{db}} LU above the music — {{arrangement}}",
@@ -364,13 +364,13 @@ const en = {
     reportDarken: "Tamed a harsh top end (−{{db}} dB)",
     reportComp: "Compression 3.5:1 — about {{db}} dB on loud phrases for a steady, upfront voice",
     reportReverbTempo:
-      "Plate reverb timed to {{bpm}} BPM — {{tail}}s decay, {{pre}} ms pre-delay, measured {{lu}} LU under your voice so it's felt, not heard",
+      "Plate reverb timed to {{bpm}} BPM — {{tail}}s decay, {{pre}} ms pre-delay, measured {{lu}} LU under your voice — a studio space around it",
     reportReverb:
-      "Plate reverb — {{tail}}s decay, {{pre}} ms pre-delay, measured {{lu}} LU under your voice so it's felt, not heard",
+      "Plate reverb — {{tail}}s decay, {{pre}} ms pre-delay, measured {{lu}} LU under your voice — a studio space around it",
     reportReverbRaw:
       "Your room's own ambience kept — only a touch of plate, {{lu}} LU under your voice",
-    reportNoDelay:
-      "No echo added — it smears running lyrics; add it by hand in Manual Mastering if you want it",
+    reportDelay:
+      "Stereo echo on the beat ({{ms}} ms), dark and blended into the reverb, {{lu}} LU under your voice — depth around the voice without repeating the words",
     reportLeveler:
       "Second, slow compressor for {{db}} dB more — evens out whole phrases, the two-stage pop-vocal chain",
     reportRide:
@@ -1220,7 +1220,7 @@ const he = {
     stageAnalyze: "מנתח את השיר — סולם, קצב, ספקטרום",
     reportLoudnessFinal:
       "בדיקה סופית: {{lufs}} LUFS, שיא {{peak}}dB (תקן סטרימינג: −14 LUFS, שיא מתחת ל−1dB)",
-    reportWarmth: "סטורציה הרמונית עדינה לחום ולנוכחות",
+    reportWarmth: "סטורציה בסגנון אנלוגי לחום ולנוכחות",
     reportDeEss: "דה-אסר ב-{{hz}}Hz — בערך {{db}}dB פחות בצלילי ש/ס חדים",
     stageVerify: "מרנדר את המיקס ומודד אותו",
     stageTune: "מכוון את התווים לסולם של השיר",
@@ -1235,7 +1235,7 @@ const he = {
     reportKeyScale: "סולם שזוהה: {{key}} — הגובה מתוקן לפי הסולם של השיר",
     reportTuning: "הפלייבק מכוון {{cents}} סנט מהכיוון הסטנדרטי — התווים שלך מכוונים לפלייבק עצמו",
     reportPitchFixed:
-      "גובה: {{off}} מתוך {{notes}} תווים היו לא מדויקים — ממוצע {{before}} → {{after}} סנט (כל תו הונח על הצליל שלו, בריחות תוקנו, הוויברטו הודק אבל נשמר — הכיוון המלוטש של פופ)",
+      "גובה: {{off}} מתוך {{notes}} תווים היו לא מדויקים — ממוצע {{before}} → {{after}} סנט (כל תו הונח על הצליל שלו, בריחות תוקנו, הוויברטו ננעל ברובו — הסאונד המכוון של פופ)",
     reportPitchOk: "הגובה מדויק — לא נגענו",
     reportLowCut: "חיתוך נמוכים ב-{{hz}}Hz — ממש מתחת לתו הכי נמוך שלך",
     reportBalance: "הקול הוצב {{db}}LU מעל המוזיקה — {{arrangement}}",
@@ -1249,11 +1249,12 @@ const he = {
     reportDarken: "רוככו גבוהים צורמים (−{{db}}dB)",
     reportComp: "קומפרסיה 3.5:1 — בערך {{db}}dB במשפטים החזקים, לקול יציב וקדמי",
     reportReverbTempo:
-      "ריוורב פלייט מתוזמן ל-{{bpm}} BPM — דעיכה {{tail}} שנ׳, pre-delay {{pre}}ms, נמדד {{lu}}LU מתחת לקול שלך כדי שירגישו אותו ולא ישמעו אותו",
+      "ריוורב פלייט מתוזמן ל-{{bpm}} BPM — דעיכה {{tail}} שנ׳, pre-delay {{pre}}ms, נמדד {{lu}}LU מתחת לקול שלך — חלל אולפני סביב הקול",
     reportReverb:
-      "ריוורב פלייט — דעיכה {{tail}} שנ׳, pre-delay {{pre}}ms, נמדד {{lu}}LU מתחת לקול שלך כדי שירגישו אותו ולא ישמעו אותו",
+      "ריוורב פלייט — דעיכה {{tail}} שנ׳, pre-delay {{pre}}ms, נמדד {{lu}}LU מתחת לקול שלך — חלל אולפני סביב הקול",
     reportReverbRaw: "האווירה הטבעית של החדר נשמרה — רק נגיעה של פלייט, {{lu}}LU מתחת לקול שלך",
-    reportNoDelay: "לא נוסף הד — הוא מורח מילים רצופות; אפשר להוסיף אותו ידנית במאסטרינג ידני",
+    reportDelay:
+      "הד סטריאו על הקצב ({{ms}}ms), כהה ומשולב בריוורב, {{lu}}LU מתחת לקול שלך — עומק סביב הקול בלי לחזור על המילים",
     reportLeveler:
       "קומפרסור שני, איטי, ל-{{db}}dB נוספים — מאזן משפטים שלמים, שרשרת שני השלבים של שירת פופ",
     reportRide: "רכיבה על משפטים: שורות שקטות הורמו ורועשות הונמכו עד {{db}}dB לפני הקומפרסור",
@@ -2134,8 +2135,8 @@ const ar = {
     reportReverb:
       "صدى بليت — تلاشٍ {{tail}} ث، pre-delay {{pre}}ms، مقاس {{lu}}LU تحت صوتك ليُحَسّ لا ليُسمَع",
     reportReverbRaw: "حُفظت أجواء غرفتك الطبيعية — لمسة بليت فقط، {{lu}}LU تحت صوتك",
-    reportNoDelay:
-      "لم يُضَف صدى متكرر — فهو يطمس الكلمات المتتالية؛ أضفه يدوياً في الماسترينج اليدوي إن أردت",
+    reportDelay:
+      "لمسة صدى متكرر على الإيقاع ({{ms}}ms)، {{lu}}LU تحت صوتك — تضيف عمقاً دون طمس الكلمات",
     reportLeveler:
       "ضاغط ثانٍ بطيء لـ{{db}}dB إضافية — يوازن الجمل كاملة، سلسلة المرحلتين لغناء البوب",
     reportRide: "موازنة الجمل: رُفعت الأسطر الهادئة وخُفضت الصاخبة حتى {{db}}dB قبل الضغط",

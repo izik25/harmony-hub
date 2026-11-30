@@ -333,8 +333,8 @@ export const de = {
       "Plattenhall – {{tail}} s Ausklingzeit, {{pre}} ms Pre-Delay, gemessen {{lu}} LU unter deiner Stimme, damit man ihn spürt statt hört",
     reportReverbRaw:
       "Die natürliche Raumakustik wurde beibehalten – nur ein Hauch Plattenhall, {{lu}} LU unter deiner Stimme",
-    reportNoDelay:
-      "Kein Echo hinzugefügt – es verwischt fließenden Text; füge es bei Bedarf im Manuellen Mastering von Hand hinzu",
+    reportDelay:
+      "Leichtes Echo im Takt ({{ms}} ms), {{lu}} LU unter deiner Stimme – gibt Tiefe, ohne den Text zu verwischen",
     reportLeveler:
       "Zweiter, langsamer Kompressor für {{db}} dB mehr – gleicht ganze Phrasen aus, die zweistufige Pop-Vocal-Kette",
     reportRide:

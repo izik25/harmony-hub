@@ -334,8 +334,8 @@ export const it = {
       "Riverbero a piastra: {{tail}} s di coda, {{pre}} ms di pre-delay, misurato {{lu}} LU sotto la voce perché si senta senza notarlo",
     reportReverbRaw:
       "Mantenuto l'ambiente naturale della stanza: solo un tocco di piastra, {{lu}} LU sotto la voce",
-    reportNoDelay:
-      "Nessuna eco aggiunta: impasta il testo veloce; aggiungila a mano nel Mastering manuale se la vuoi",
+    reportDelay:
+      "Un tocco di eco a tempo ({{ms}} ms), {{lu}} LU sotto la tua voce: dà profondità senza impastare il testo",
     reportLeveler:
       "Secondo compressore lento per {{db}} dB in più: uniforma frasi intere, la catena a due stadi di una voce pop",
     reportRide:
