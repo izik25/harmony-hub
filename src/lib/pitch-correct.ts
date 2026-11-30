@@ -514,12 +514,16 @@ const smoothstep = (lo: number, hi: number, x: number) => {
  *    center (up to DRIFT_MAX);
  *  - what's faster than that — vibrato, wobble — is narrowed by TIGHT_MAX (the "locked" sound of a
  *    tuned pop vocal) but kept, so the voice still moves like a voice;
- *  - drift and narrowing are eased in over each note's first ATTACK_SEC, the scoop into it;
+ *  - from 0.85 strength up, each note is also locked: every frame pulled part way onto the note
+ *    itself (LOCK_MAX), the steady sound of tuned pop, eased over LOCK_RAMP_SEC at its ends;
+ *  - drift and narrowing are eased in over each note's first ATTACK_SEC (shortened toward
+ *    ATTACK_MIN_SEC for the pitchier takes AI mastering tunes harder), the scoop into it;
  *  - voiced frames between notes in one phrase (glides, passing pitches) take a shift interpolated
  *    from the notes either side, and the ends of a phrase hold its nearest note's — so a phrase
  *    is moved as one continuous line, with no jump back to the untouched voice mid-word;
- *  - the shift moves between notes with a retune-speed time constant (~5ms at the 0.93-0.95 AI
- *    mastering uses, slower below), so note changes are quick but still glide.
+ *  - the shift moves between notes with a retune-speed time constant (~5ms at the 0.92-0.95 AI
+ *    mastering uses, slower below), so note changes are quick but still glide, and the correction
+ *    never moves faster than MAX_SHIFT_RATE, so no note lets go of the voice in one jump.
  * A phrase whose shift never reaches MIN_CORRECTION isn't touched at all. `active` marks the
  * frames being moved.
  *
@@ -547,10 +551,13 @@ function shiftTrack(
   const active = new Uint8Array(n);
   const frameSec = track.hop / sampleRate;
   const driftRadius = Math.max(1, Math.round(DRIFT_RADIUS_SEC / frameSec));
-  const attackFrames = ATTACK_SEC / frameSec;
+  // The pitchier the take (the higher AI mastering sets the strength), the faster a note's scoop
+  // and its tail are pulled onto it: ATTACK_SEC at 0.85, ATTACK_MIN_SEC from 0.95.
+  const attackFrames =
+    (ATTACK_SEC - (ATTACK_SEC - ATTACK_MIN_SEC) * smoothstep(0.85, 0.95, strength)) / frameSec;
   const centerAmount = Math.min(1, strength / FULL_CENTER_AT);
   const driftAmount = DRIFT_MAX * Math.min(1, strength / FULL_DRIFT_AT);
-  const tight = TIGHT_MAX * smoothstep(0.4, FULL_DRIFT_AT, strength);
+  const tight = TIGHT_MAX * Math.min(1, Math.max(0, (strength - 0.4) / 0.55));
 
   for (const note of notes) {
     const { semis } = note;
@@ -663,9 +670,42 @@ function shiftTrack(
     shifts[i] = state + detail[i] * (1 - hard);
     if (!active[i] && i > 0 && active[i - 1] && Math.abs(state) > 0.002) active[i] = 1;
   }
+  // No step faster than a voice moves (see MAX_SHIFT_RATE): where a note ends mid-slide, its
+  // drift correction let go within one frame and the voice dropped 30-50 cents at once — a jump
+  // that wasn't sung. Limited forward, then backward, so it's spread evenly around where it was.
+  // Hard-tune's deliberate note-to-note steps are exempt in proportion.
+  const maxStep = (MAX_SHIFT_RATE * frameSec) / Math.max(1e-3, 1 - hard);
+  for (let i = 1; i < n; i++)
+    shifts[i] = Math.min(shifts[i - 1] + maxStep, Math.max(shifts[i - 1] - maxStep, shifts[i]));
+  for (let i = n - 2; i >= 0; i--)
+    shifts[i] = Math.min(shifts[i + 1] + maxStep, Math.max(shifts[i + 1] - maxStep, shifts[i]));
+  // Note lock: inside each note, every frame pulled onto the note itself by `lock` — the voice's
+  // own fast wobble (real: the detector reads a steady tone to 0.1 cent) taken out, the steady,
+  // tuned sound. Only inside notes, eased in over the attack and out over the tail like the rest,
+  // so it never makes the robotic part of hard-tune: the instant jump from note to note and the
+  // stair-steps through a slide between them.
+  const lock = LOCK_MAX * smoothstep(0.85, 0.95, strength) * (1 - hard);
+  const lockRamp = LOCK_RAMP_SEC / frameSec;
+  if (lock > 0) {
+    for (const note of notes) {
+      const len = note.end - note.start;
+      for (let k = 0; k < len; k++) {
+        const i = note.start + k;
+        const f0 = track.f0[i];
+        if (f0 == null) continue;
+        const w = lock * smoothstep(0, lockRamp, k) * smoothstep(0, lockRamp, len - 1 - k);
+        shifts[i] += (note.targetSemis - toSemis(f0, referenceA4) - shifts[i]) * w;
+      }
+    }
+  }
+  for (let i = 1; i < n; i++) if (!active[i] && Math.abs(shifts[i]) > 0.002) active[i] = 1;
   return { shifts, active };
 }
 
+/** Semitones per second: the fastest the correction itself may move. A wide vibrato peaks around
+ * 19 (±50 cents at 6Hz), so narrowing one is untouched; a release or hand-off faster than this
+ * reads as a jump in the voice. */
+const MAX_SHIFT_RATE = 25;
 /** Semitones (2 cents): a note that would move less than this anywhere is left as sung — nobody
  * hears it, and resynthesizing it would only cost naturalness. */
 const MIN_CORRECTION = 0.02;
@@ -690,12 +730,21 @@ const DRIFT_RADIUS_SEC = 0.06;
  * mastering's strength, ~8 cents of wobble) — while a trace of vibrato keeps it a voice. Short of 1, the flat, robotic hard-tune at the top of the slider. (The "pulled" words
  * once blamed on narrowing were notes aimed at the wrong target — fixed by the singer offset.) */
 const TIGHT_MAX = 0.85;
+/** Note lock (see shiftTrack): how much of each frame inside a note is pulled onto the note itself
+ * — the voice's own fast wobble taken out — reached at 0.95. It's what made the tuning audible:
+ * hard-tune's frame-by-frame lock at the old 93-97% put 84-97% of each note within 15 cents of it,
+ * but it came with instant jumps from note to note and stair-steps through slides, which the owner
+ * heard as robotic and as a flutter (2026-11-30). The lock alone, eased over LOCK_RAMP_SEC at each
+ * end of a note, gets 76-91% with a third fewer added steps and no stairs. */
+const LOCK_MAX = 0.6;
+const LOCK_RAMP_SEC = 0.06;
 /** Drift and narrowing ease in over a note's first 50ms — its scoop/attack, the singer's own. */
 const ATTACK_SEC = 0.05;
+const ATTACK_MIN_SEC = 0.035;
 
-/** Strength where hard-tune starts fading in (see shiftTrack). AI mastering's 0.93-0.95 takes only
- * a little of it — faster, firmer note changes — the slider's last stretch is the full effect. */
-const HARD_TUNE_FROM = 0.9;
+/** Strength where hard-tune starts fading in (see shiftTrack) — above AI mastering's 0.92-0.95, so
+ * the instant note-to-note jumps and stair-stepped slides stay the slider's deliberate effect. */
+const HARD_TUNE_FROM = 0.96;
 /** Semitones: in hard-tune, how much closer another note must be before the snap moves to it. */
 const HARD_TUNE_HYSTERESIS = 0.2;
 

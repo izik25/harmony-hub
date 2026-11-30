@@ -20,18 +20,17 @@ const round1 = (v: number) => Math.round(v * 10) / 10;
 
 /** How hard to tune, by how much this singer needs it: the share of their singing off the note
  * they were going for (offRatio — scoops, note ends and glides included, their own steady offset
- * taken out). A steady singer (a quarter of it off or less) gets 94%: every note on its pitch, drift
- * pulled in, vibrato mostly locked. A pitchy one (half of it off or more) gets 97%, where the
- * fast, firm snap of hard-tune takes over most of the voice — scoops, note ends and the glides
- * between notes are pulled onto the note too, which is where the 94% leaves a pitchy take audibly
- * untuned. Measured on the owner's takes: 80-88% of each note within 15 cents at 94%, 84-97% at
- * 97%, without more artifacts. The owner heard 80-85% as no autotune at all and 93% as still not
- * tuning the notes (2026-11-30); the top of the slider stays the full robotic effect. Only a take
- * with little sustained pitch (spoken word, rap) is left alone. */
+ * taken out). A steady singer (a quarter of it off or less) gets 92%, a pitchy one (half of it off
+ * or more) 95%: every note on its pitch, drift pulled in, vibrato mostly narrowed and each note
+ * locked on — harder, with a faster grab on its scoop, the more the take needs it (see shiftTrack
+ * in pitch-correct.ts). Never into the hard-tune at the top of the slider: the owner heard the old
+ * 93% as not tuning the notes and 97% (hard-tune's lock, jumps and stair-steps) as robotic with a
+ * flutter (2026-11-30). Measured on their takes, 95% now puts 76-91% of each note within 15 cents,
+ * between those two. Only a take with little sustained pitch (spoken word, rap) is left alone. */
 export function pitchStrengthFor(pitch: PitchProfile): number {
   if (pitch.voicedRatio < 0.15 || pitch.noteCount < 3) return 0;
   const t = clamp((pitch.offRatio - 0.25) / 0.25, 0, 1);
-  return Math.round((0.94 + 0.03 * t * t * (3 - 2 * t)) * 100) / 100;
+  return Math.round((0.92 + 0.03 * t * t * (3 - 2 * t)) * 100) / 100;
 }
 
 export function planProcessing({
@@ -221,7 +220,9 @@ export const TARGET_LUFS = -14;
  * loudness (LUFS, rendered dry and alone through the chain) against the backing's. Pop leads sit
  * above the music — about +1dB on average on commercial records, but this is a singer showcasing a
  * performance over a full produced instrumental, where being heard clearly wins — so this aims for
- * +4 LU over a sparse arrangement up to +5.5 LU over a dense one. Master gain then takes
+ * +3 LU over a sparse arrangement up to +4.5 LU over a dense one (the owner heard the earlier
+ * +4-5.5 as the playback a little too low, 2026-11-30; the reverb and echo, measured off the dry
+ * voice, add to it). Master gain then takes
  * the sum to the target, capped so the limiter never has to take more than ~3dB off a peak (more
  * than that is where a limiter starts to audibly distort).
  */
@@ -243,7 +244,7 @@ export function planLevels({
   let playbackPct = base.playbackVolume;
   let gapDb: number | null = null;
   if (backingLufs != null) {
-    gapDb = round1(4 + density * 1.5);
+    gapDb = round1(3 + density * 1.5);
     const ratio = 10 ** ((gapDb - (vocalLufs - backingLufs)) / 20);
     // Vocal capped at 160% so the slider keeps headroom for a manual push; past that the
     // playback comes down instead.
@@ -272,16 +273,18 @@ export function planLevels({
  * The vocal/playback balance a take opens with, before any mastering: the voice measured
  * STARTING_GAP_LU over the backing. Fixed slider positions (115/95) left it to chance — Studio
  * plays the take at its raw level, typically −18 to −21 LUFS off a phone, against karaoke
- * backings mastered to −14 to −16.5, so the playback came out 4-5 LU over the singing. AI
- * mastering later sets its own balance (planLevels).
+ * backings mastered to −14 to −16.5, so the playback came out 4-5 LU over the singing. The gap
+ * matches what AI mastering's balance (planLevels) lands on, so cleanup doesn't swing it: at +2 the
+ * owner still heard the raw take under the playback (2026-11-30) — an unprocessed voice's swings
+ * leave it sounding quieter than its loudness reads.
  */
-const STARTING_GAP_LU = 2;
+const STARTING_GAP_LU = 4;
 export function startingBalance(
   vocalLufs: number,
   backingLufs: number,
 ): { vocalVolume: number; playbackVolume: number } {
   const ratio = 10 ** ((STARTING_GAP_LU - (vocalLufs - backingLufs)) / 20);
-  const vocalVolume = Math.round(clamp(115 * Math.sqrt(ratio), 60, 160));
+  const vocalVolume = Math.round(clamp(115 * Math.sqrt(ratio), 60, 200));
   const playbackVolume = Math.round(clamp(vocalVolume / ratio, 20, 120));
   return { vocalVolume, playbackVolume };
 }
