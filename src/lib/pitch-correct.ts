@@ -430,6 +430,11 @@ export type PitchProfile = {
    * read as out of tune to most listeners. */
   noteCount: number;
   offNotes: number;
+  /** Fraction of the voiced singing (every frame, scoops, glides and note ends included) more than
+   * 20 cents from the note it was going for, the singer's own steady offset taken out (see
+   * retargetForSinger): how much tuning this singer needs. Measured on the owner's takes, ~0.2-0.3
+   * for a steady singer, ~0.5-0.6 for a pitchy one. */
+  offRatio: number;
   /** The low end of the sung range (10th percentile of voiced pitch), Hz — null with too little
    * sustained singing to tell. Anything filtered out below this would be the voice itself. */
   lowHz: number | null;
@@ -452,8 +457,17 @@ export function analyzePitchData(
   referenceA4 = 440,
 ): PitchProfile {
   const track = trackPitch(data, sampleRate);
-  const { notes } = segmentNotes(track, sampleRate, scale, referenceA4);
+  const { notes, bias } = segmentNotes(track, sampleRate, scale, referenceA4);
   const voicedHz = track.f0.filter((f): f is number => f != null).sort((a, b) => a - b);
+  let offFrames = 0;
+  for (const f of voicedHz) {
+    const meant = toSemis(f, referenceA4) - bias;
+    const intended = toSemis(
+      targetNoteFreq(referenceA4 * 2 ** (meant / 12), scale, referenceA4),
+      referenceA4,
+    );
+    if (Math.abs(meant - intended) > 0.2) offFrames++;
+  }
   let weighted = 0;
   let frames = 0;
   let offNotes = 0;
@@ -468,6 +482,7 @@ export function analyzePitchData(
     avgAbsCents: frames > 0 ? weighted / frames : 0,
     noteCount: notes.length,
     offNotes,
+    offRatio: voicedHz.length > 0 ? offFrames / voicedHz.length : 0,
     lowHz: voicedHz.length >= 40 ? voicedHz[Math.floor(voicedHz.length * 0.1)] : null,
   };
 }

@@ -844,6 +844,7 @@ function StudioPage() {
             before: Math.round(pitchBefore.avgAbsCents),
             after: Math.round(pitchAfter.avgAbsCents),
             pct: Math.round(strength * 100),
+            offPct: Math.round(pitchBefore.offRatio * 100),
           },
         });
       } else if (pitchBefore.voicedRatio >= 0.15) {

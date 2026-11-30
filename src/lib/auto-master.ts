@@ -18,17 +18,20 @@ export type ReportLine = { key: string; values?: Record<string, string | number>
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
-/** An audibly tuned pop lead, short of the robotic hard-tune at the top of the slider: 93%, or 95%
- * on a clearly pitchy take. At these strengths every note's center lands on its target, its drift
- * is pulled in and most of its vibrato is taken out at a fast retune speed — the owner heard the
- * earlier, transparent 80% as no autotune at all, and 85% as "a little more, please" — while note
- * attacks stay as sung
- * (see shiftTrack in pitch-correct.ts). Every sung take gets it, however well it
- * measured — no take is dead-on everywhere, and whatever it did measure lands exactly on the note.
- * Only a take with little sustained pitch (spoken word, rap) is left alone. */
+/** How hard to tune, by how much this singer needs it: the share of their singing off the note
+ * they were going for (offRatio — scoops, note ends and glides included, their own steady offset
+ * taken out). A steady singer (a quarter of it off or less) gets 94%: every note on its pitch, drift
+ * pulled in, vibrato mostly locked. A pitchy one (half of it off or more) gets 97%, where the
+ * fast, firm snap of hard-tune takes over most of the voice — scoops, note ends and the glides
+ * between notes are pulled onto the note too, which is where the 94% leaves a pitchy take audibly
+ * untuned. Measured on the owner's takes: 80-88% of each note within 15 cents at 94%, 84-97% at
+ * 97%, without more artifacts. The owner heard 80-85% as no autotune at all and 93% as still not
+ * tuning the notes (2026-11-30); the top of the slider stays the full robotic effect. Only a take
+ * with little sustained pitch (spoken word, rap) is left alone. */
 export function pitchStrengthFor(pitch: PitchProfile): number {
   if (pitch.voicedRatio < 0.15 || pitch.noteCount < 3) return 0;
-  return pitch.avgAbsCents > 30 ? 0.95 : 0.93;
+  const t = clamp((pitch.offRatio - 0.25) / 0.25, 0, 1);
+  return Math.round((0.94 + 0.03 * t * t * (3 - 2 * t)) * 100) / 100;
 }
 
 export function planProcessing({
