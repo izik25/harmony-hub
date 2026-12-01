@@ -2457,12 +2457,18 @@ function KaraokeSegmentPicker({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [mode, setMode] = useState<"full" | "part">("full");
   const [duration, setDuration] = useState(track.durationSeconds || 0);
-  const [rangeStart, setRangeStart] = useState(0);
-  const [rangeEnd, setRangeEnd] = useState(() => Math.min(30, track.durationSeconds || 30));
+  // The channel's ad/logo at the head of the video (karaoke_tracks.intro_skip_seconds): "whole
+  // song" starts after it, and a trimmed range can't reach back into it.
+  const introSkip = Math.max(0, track.introSkipSeconds ?? 0);
+  const [rangeStart, setRangeStart] = useState(introSkip);
+  const [rangeEnd, setRangeEnd] = useState(() =>
+    Math.min(introSkip + 30, track.durationSeconds || introSkip + 30),
+  );
   const [playing, setPlaying] = useState(false);
 
   // The track row's own durationSeconds can be missing or stale — once the element itself loads
-  // metadata, that's the real number, and the default trim window resizes to fit it.
+  // metadata, that's the real number, and the default trim window resizes to fit it. Also parks
+  // the paused preview on the first frame of the song rather than the channel's ad.
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
@@ -2470,14 +2476,15 @@ function KaraokeSegmentPicker({
       const d = v.duration;
       if (Number.isFinite(d) && d > 0) {
         setDuration(d);
-        setRangeEnd((prev) => Math.min(prev || 30, d));
+        setRangeEnd((prev) => Math.min(prev || introSkip + 30, d));
       }
+      if (v.currentTime < introSkip) v.currentTime = introSkip;
     };
     v.addEventListener("loadedmetadata", onLoaded);
     return () => v.removeEventListener("loadedmetadata", onLoaded);
-  }, []);
+  }, [introSkip]);
 
-  const windowStart = mode === "full" ? 0 : rangeStart;
+  const windowStart = mode === "full" ? introSkip : rangeStart;
   const windowEnd = mode === "full" ? duration : rangeEnd;
 
   // Loops playback across exactly the selected window while previewing, so "whole song" vs. a
@@ -2505,7 +2512,7 @@ function KaraokeSegmentPicker({
   // playback wherever it happened to land in the old one.
   const selectMode = (next: "full" | "part") => {
     setMode(next);
-    if (videoRef.current) videoRef.current.currentTime = next === "full" ? 0 : rangeStart;
+    if (videoRef.current) videoRef.current.currentTime = next === "full" ? introSkip : rangeStart;
   };
 
   return (
@@ -2629,7 +2636,8 @@ function KaraokeSegmentPicker({
                     duration={duration}
                     start={rangeStart}
                     end={rangeEnd}
-                    onChange={(nextStart, nextEnd) => {
+                    onChange={(rawStart, nextEnd) => {
+                      const nextStart = Math.max(introSkip, rawStart);
                       setRangeStart(nextStart);
                       setRangeEnd(nextEnd);
                       if (videoRef.current) videoRef.current.currentTime = nextStart;
@@ -2646,7 +2654,9 @@ function KaraokeSegmentPicker({
 
         <div className="min-h-5 flex-1" />
         <button
-          onClick={() => (mode === "part" ? onConfirm(rangeStart, rangeEnd) : onConfirm(0, null))}
+          onClick={() =>
+            mode === "part" ? onConfirm(rangeStart, rangeEnd) : onConfirm(introSkip, null)
+          }
           className="flex w-full shrink-0 items-center justify-center gap-2 rounded-full bg-brand-coral py-3 text-sm font-bold text-white shadow-pop-coral press-scale"
         >
           <Mic className="h-4 w-4" />

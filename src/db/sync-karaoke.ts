@@ -7,6 +7,7 @@ import { put, head, del } from "@vercel/blob";
 import { db } from "./client";
 import { karaokeTracks } from "./schema";
 import { isKaraokeLanguage, languageFromScript } from "../lib/karaoke-language";
+import { introSkipFor } from "./karaoke-intro-skips";
 
 const KARAOKE_DIR = path.join(process.cwd(), "public", "karaoke");
 const SERVED_DIR = path.join(KARAOKE_DIR, "files");
@@ -137,7 +138,13 @@ async function main() {
       continue;
     }
     const { title, artist } = parseFilename(src.file);
-    await db.insert(karaokeTracks).values({ title, artist, videoUrl, language: src.language });
+    await db.insert(karaokeTracks).values({
+      title,
+      artist,
+      videoUrl,
+      language: src.language,
+      introSkipSeconds: introSkipFor(src.file),
+    });
     added++;
     console.log(`+ added [${src.language}]: ${artist ? `${artist} — ` : ""}${title}`);
   }

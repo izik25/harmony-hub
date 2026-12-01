@@ -430,6 +430,11 @@ export const karaokeTracks = pgTable("karaoke_tracks", {
   // viewer's language. Set by sync-karaoke.ts from the file's language folder, or its script.
   language: text("language").notNull().default(""),
   durationSeconds: integer("duration_seconds"),
+  // Whole seconds of channel branding/ads at the head of the video (karaoke-intro-skips.ts) —
+  // recording starts here instead of 0:00. A playback offset rather than a re-cut file, so posts
+  // already recorded over the track keep their backingStartOffsetSeconds alignment. Whole
+  // seconds because backingStartOffsetSeconds is stored as an integer.
+  introSkipSeconds: integer("intro_skip_seconds").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

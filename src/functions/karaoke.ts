@@ -82,6 +82,7 @@ export const getKaraokeTrack = createServerFn({ method: "GET" })
         videoUrl: karaokeTracks.videoUrl,
         language: karaokeTracks.language,
         durationSeconds: karaokeTracks.durationSeconds,
+        introSkipSeconds: karaokeTracks.introSkipSeconds,
         createdAt: karaokeTracks.createdAt,
         artistImageUrl: sql<string>`coalesce(${karaokeArtists.imageUrl}, '')`,
         usageCount: sql<number>`(
