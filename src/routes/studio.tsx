@@ -306,9 +306,9 @@ function StudioPage() {
         pitchScaleRef.current,
         referenceA4Ref.current,
         current,
-      ).then((wrote) => {
-        if (wrote && current()) prep();
-        return wrote;
+      ).then((used) => {
+        if (used != null && current()) prep();
+        return used;
       });
     } else {
       prep();
@@ -824,7 +824,9 @@ function StudioPage() {
       const pitchBefore = await analyzePitchOffThread(buffer, scale, referenceA4);
       if (stale()) return;
       const strength = pitchStrengthFor(pitchBefore);
-      if (strength > 0) {
+      let tunedAt = 0;
+      let tunedRange = "";
+      if (strength !== 0) {
         const tuned = applyPitchCorrectionOffThread(
           buffer,
           strength,
@@ -833,7 +835,12 @@ function StudioPage() {
           () => !stale(),
         );
         pitchPendingRef.current = tuned;
-        if (!(await tuned)) return;
+        const used = await tuned;
+        if (used == null) return;
+        tunedAt = used.average;
+        const low = Math.round(used.low * 100);
+        const high = Math.round(used.high * 100);
+        tunedRange = low === high ? `${low}%` : `${low}%-${high}%`;
         const pitchAfter = await analyzePitchOffThread(buffer, scale, referenceA4);
         if (stale()) return;
         lines.push({
@@ -843,14 +850,15 @@ function StudioPage() {
             notes: pitchBefore.noteCount,
             before: Math.round(pitchBefore.avgAbsCents),
             after: Math.round(pitchAfter.avgAbsCents),
-            pct: Math.round(strength * 100),
+            pct: Math.round(tunedAt * 100),
+            range: tunedRange,
             offPct: Math.round(pitchBefore.offRatio * 100),
           },
         });
       } else if (pitchBefore.voicedRatio >= 0.15) {
         lines.push({ key: "studio.reportPitchOk" });
       }
-      setA(Math.round(strength * 100));
+      setA(Math.round(tunedAt * 100));
 
       // Vocal prep on the tuned take, before the chain: phrase riding, then breaths turned down.
       const prepped = applyVocalPrep(channelsOf(buffer), buffer.sampleRate);

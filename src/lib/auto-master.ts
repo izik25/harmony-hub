@@ -1,4 +1,4 @@
-import type { PitchProfile } from "./pitch-correct";
+import type { PitchProfile, PitchStrength } from "./pitch-correct";
 import type { SongAnalysis } from "./song-analysis";
 import { compressionGrDb, deEssGrDb, levelerGrDb, type MixSettings } from "./vocal-chain";
 
@@ -18,19 +18,14 @@ export type ReportLine = { key: string; values?: Record<string, string | number>
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
-/** How hard to tune, by how much this singer needs it: the share of their singing off the note
- * they were going for (offRatio — scoops, note ends and glides included, their own steady offset
- * taken out). A steady singer (a quarter of it off or less) gets 92%, a pitchy one (half of it off
- * or more) 95%: every note on its pitch, drift pulled in, vibrato mostly narrowed and each note
- * locked on — harder, with a faster grab on its scoop, the more the take needs it (see shiftTrack
- * in pitch-correct.ts). Never into the hard-tune at the top of the slider: the owner heard the old
- * 93% as not tuning the notes and 97% (hard-tune's lock, jumps and stair-steps) as robotic with a
- * flutter (2026-11-30). Measured on their takes, 95% now puts 76-91% of each note within 15 cents,
- * between those two. Only a take with little sustained pitch (spoken word, rap) is left alone. */
-export function pitchStrengthFor(pitch: PitchProfile): number {
+/** Every sung take is tuned phrase by phrase ("auto", see autoStrengthCurve in pitch-correct.ts):
+ * each phrase gets its own strength by how much of it is off the note, from a light touch on the
+ * lines sung on pitch to a firmer one where it wanders — never one number for the whole song,
+ * which the owner heard as either not tuning or too much (2026-11-30, 12-01). Only a take with
+ * little sustained pitch (spoken word, rap) is left alone. */
+export function pitchStrengthFor(pitch: PitchProfile): PitchStrength {
   if (pitch.voicedRatio < 0.15 || pitch.noteCount < 3) return 0;
-  const t = clamp((pitch.offRatio - 0.25) / 0.25, 0, 1);
-  return Math.round((0.92 + 0.03 * t * t * (3 - 2 * t)) * 100) / 100;
+  return "auto";
 }
 
 export function planProcessing({
@@ -60,20 +55,23 @@ export function planProcessing({
   const density = song.backing?.density ?? 0.5;
   const report: ReportLine[] = [];
 
-  // High-pass: 80-100Hz for low voices, higher for high ones — always under the lowest note
-  // actually sung (65% of it), so it takes rumble and plosive thump, never the voice. A raw take
-  // in a noisy room leans on it harder, still never above 80% of that lowest note.
+  // High-pass: 70-90Hz for low voices, higher for high ones — always under the lowest note
+  // actually sung (60% of it), so it takes rumble and plosive thump, never the voice's chest. A raw
+  // take in a noisy room leans on it harder, still never above 75% of that lowest note. (Was 65%
+  // and 80%: the owner heard a touch less low cut as better, 2026-12-01.)
   const lowHz = pitch.lowHz;
-  let hpfHz = lowHz ? clamp(lowHz * 0.65, 70, 150) : 90;
+  let hpfHz = lowHz ? clamp(lowHz * 0.6, 65, 140) : 85;
   if (!isClean && lowHz) {
     const roomHz = 50 + clamp(((noiseFloorDb + 55) / 30) * 100, 0, 100);
-    hpfHz = clamp(Math.max(hpfHz, Math.min(roomHz, lowHz * 0.8)), 50, 150);
+    hpfHz = clamp(Math.max(hpfHz, Math.min(roomHz, lowHz * 0.75)), 50, 140);
   }
   hpfHz = Math.round(hpfHz);
   report.push({ key: "studio.reportLowCut", values: { hz: hpfHz } });
 
-  // Mud (200-500Hz): a narrow 2-4dB cut, only on the excess over a full-but-clear low-mid.
-  const mudCutDb = round1(clamp((v.mud - v.body - 9) * 0.6, 0, 4));
+  // Mud (200-500Hz): always a light 1.5dB clean-up — a phone take sits close to the mic, and
+  // proximity alone thickens the low-mids (the owner heard a little more mud taken out as better,
+  // 2026-12-01) — plus a narrow cut of the excess over a full-but-clear low-mid, up to 5dB.
+  const mudCutDb = round1(clamp(1.5 + Math.max(0, v.mud - v.body - 8) * 0.6, 1.5, 5));
   if (mudCutDb >= 1) report.push({ key: "studio.reportMud", values: { db: mudCutDb } });
 
   // De-esser: split-band, a few dB off the loudest "s" — always a little, since compression and

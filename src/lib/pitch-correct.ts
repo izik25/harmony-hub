@@ -460,14 +460,7 @@ export function analyzePitchData(
   const { notes, bias } = segmentNotes(track, sampleRate, scale, referenceA4);
   const voicedHz = track.f0.filter((f): f is number => f != null).sort((a, b) => a - b);
   let offFrames = 0;
-  for (const f of voicedHz) {
-    const meant = toSemis(f, referenceA4) - bias;
-    const intended = toSemis(
-      targetNoteFreq(referenceA4 * 2 ** (meant / 12), scale, referenceA4),
-      referenceA4,
-    );
-    if (Math.abs(meant - intended) > 0.2) offFrames++;
-  }
+  for (const f of voicedHz) if (offNote(f, bias, scale, referenceA4)) offFrames++;
   let weighted = 0;
   let frames = 0;
   let offNotes = 0;
@@ -500,6 +493,101 @@ const smoothstep = (lo: number, hi: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
+/** A fixed 0-1 strength (the manual slider), or "auto": AI mastering's phrase-by-phrase strength
+ * (see autoStrengthCurve). */
+export type PitchStrength = number | "auto";
+/** The strength a pass actually tuned at, over the sung notes — one number for a slider value, a
+ * range phrase by phrase for "auto". All 0 when nothing was moved. */
+export type TunedStrength = { average: number; low: number; high: number };
+const UNTOUCHED: TunedStrength = { average: 0, low: 0, high: 0 };
+
+/** Notes closer than this belong to one phrase (a breath between lines is longer). */
+const PHRASE_GAP_SEC = 0.3;
+/** AI mastering's strength range, phrase by phrase: a phrase sung on pitch gets a light touch
+ * (AUTO_MIN: centers on the note, drift mostly pulled in, vibrato kept), one that wanders the most
+ * gets AUTO_MAX (vibrato mostly narrowed, notes starting to lock). A single strength for the whole
+ * take was always wrong somewhere — the owner heard 93% as not tuning, 92-97% as too much
+ * (2026-11-30, 12-01), on takes whose phrases range from well in tune to far off. */
+const AUTO_MIN = 0.5;
+const AUTO_MAX = 0.88;
+/** Off-note share (see PitchProfile.offRatio) at which a phrase starts getting more than
+ * AUTO_MIN, and where it reaches AUTO_MAX. */
+const AUTO_NEED_FROM = 0.1;
+const AUTO_NEED_FULL = 0.65;
+/** The strength glides between phrases over about this long, so no line changes character at
+ * once. */
+const AUTO_GLIDE_SEC = 0.15;
+
+/** Whether a voiced frame is more than 20 cents from the note it was going for, the singer's own
+ * steady offset taken out (see retargetForSinger). */
+function offNote(
+  f0: number,
+  bias: number,
+  scale: readonly number[] | undefined,
+  referenceA4: number,
+): boolean {
+  const meant = toSemis(f0, referenceA4) - bias;
+  const intended = toSemis(
+    targetNoteFreq(referenceA4 * 2 ** (meant / 12), scale, referenceA4),
+    referenceA4,
+  );
+  return Math.abs(meant - intended) > 0.2;
+}
+
+/**
+ * AI mastering's strength, frame by frame: each phrase (notes with no breath between them) is
+ * tuned by how much of it is off the note — scoops, note ends and glides included — from
+ * AUTO_MIN for a phrase that's on pitch to AUTO_MAX for one that wanders, gliding between
+ * phrases over AUTO_GLIDE_SEC.
+ */
+function autoStrengthCurve(
+  track: PitchTrack,
+  notes: Note[],
+  bias: number,
+  sampleRate: number,
+  scale: readonly number[] | undefined,
+  referenceA4: number,
+): Float32Array {
+  const n = track.f0.length;
+  const frameSec = track.hop / sampleRate;
+  const gap = PHRASE_GAP_SEC / frameSec;
+  const spans: { start: number; end: number; strength: number }[] = [];
+  for (let k = 0; k < notes.length;) {
+    let j = k;
+    while (j + 1 < notes.length && notes[j + 1].start - notes[j].end <= gap) j++;
+    const start = notes[k].start;
+    const end = notes[j].end;
+    let voiced = 0;
+    let off = 0;
+    for (let i = start; i < end; i++) {
+      const f0 = track.f0[i];
+      if (f0 == null) continue;
+      voiced++;
+      if (offNote(f0, bias, scale, referenceA4)) off++;
+    }
+    const need = voiced > 0 ? off / voiced : 0;
+    spans.push({
+      start,
+      end,
+      strength: AUTO_MIN + (AUTO_MAX - AUTO_MIN) * smoothstep(AUTO_NEED_FROM, AUTO_NEED_FULL, need),
+    });
+    k = j + 1;
+  }
+  const curve = new Float32Array(n);
+  for (let p = 0; p < spans.length; p++) {
+    const { start, end, strength } = spans[p];
+    curve.fill(strength, start, end);
+    const next = spans[p + 1];
+    if (p === 0) curve.fill(strength, 0, start);
+    if (!next) curve.fill(strength, end, n);
+    else
+      for (let i = end; i < next.start; i++)
+        curve[i] = strength + ((next.strength - strength) * (i - end)) / (next.start - end);
+  }
+  const glide = Math.max(1, Math.round(AUTO_GLIDE_SEC / frameSec / 2));
+  return Float32Array.from(boxSmooth(boxSmooth(curve, glide), glide));
+}
+
 /**
  * Per-frame pitch shift (semitones) for a take — the tight, polished tuning of a modern pop lead
  * (an Auto-Tune retune speed of ~10ms with most of the vibrato taken out, or Melodyne with pitch
@@ -517,12 +605,12 @@ const smoothstep = (lo: number, hi: number, x: number) => {
  *  - from 0.85 strength up, each note is also locked: every frame pulled part way onto the note
  *    itself (LOCK_MAX), the steady sound of tuned pop, eased over LOCK_RAMP_SEC at its ends;
  *  - drift and narrowing are eased in over each note's first ATTACK_SEC (shortened toward
- *    ATTACK_MIN_SEC for the pitchier takes AI mastering tunes harder), the scoop into it;
+ *    ATTACK_MIN_SEC at the top of the range), the scoop into it;
  *  - voiced frames between notes in one phrase (glides, passing pitches) take a shift interpolated
  *    from the notes either side, and the ends of a phrase hold its nearest note's — so a phrase
  *    is moved as one continuous line, with no jump back to the untouched voice mid-word;
- *  - the shift moves between notes with a retune-speed time constant (~5ms at the 0.92-0.95 AI
- *    mastering uses, slower below), so note changes are quick but still glide, and the correction
+ *  - the shift moves between notes with a retune-speed time constant (~8ms at 0.88, the top of AI
+ *    mastering's range, slower below), so note changes are quick but still glide, and the correction
  *    never moves faster than MAX_SHIFT_RATE, so no note lets go of the voice in one jump.
  * A phrase whose shift never reaches MIN_CORRECTION isn't touched at all. `active` marks the
  * frames being moved.
@@ -535,7 +623,9 @@ const smoothstep = (lo: number, hi: number, x: number) => {
 function shiftTrack(
   track: PitchTrack,
   notes: Note[],
-  strength: number,
+  /** Per frame — constant for a slider value, phrase by phrase for AI mastering (see
+   * autoStrengthCurve). */
+  strengthAt: Float32Array,
   sampleRate: number,
   scale: readonly number[] | undefined,
   referenceA4: number,
@@ -551,16 +641,19 @@ function shiftTrack(
   const active = new Uint8Array(n);
   const frameSec = track.hop / sampleRate;
   const driftRadius = Math.max(1, Math.round(DRIFT_RADIUS_SEC / frameSec));
-  // The pitchier the take (the higher AI mastering sets the strength), the faster a note's scoop
-  // and its tail are pulled onto it: ATTACK_SEC at 0.85, ATTACK_MIN_SEC from 0.95.
-  const attackFrames =
+  // The higher the strength, the faster a note's scoop and its tail are pulled onto it:
+  // ATTACK_SEC at 0.85, ATTACK_MIN_SEC from 0.95.
+  const attackFramesFor = (strength: number) =>
     (ATTACK_SEC - (ATTACK_SEC - ATTACK_MIN_SEC) * smoothstep(0.85, 0.95, strength)) / frameSec;
-  const centerAmount = Math.min(1, strength / FULL_CENTER_AT);
-  const driftAmount = DRIFT_MAX * Math.min(1, strength / FULL_DRIFT_AT);
-  const tight = TIGHT_MAX * Math.min(1, Math.max(0, (strength - 0.4) / 0.55));
+  const noteStrength = (note: Note) => strengthAt[(note.start + note.end) >> 1];
 
   for (const note of notes) {
     const { semis } = note;
+    const strength = noteStrength(note);
+    const attackFrames = attackFramesFor(strength);
+    const centerAmount = Math.min(1, strength / FULL_CENTER_AT);
+    const driftAmount = DRIFT_MAX * Math.min(1, strength / FULL_DRIFT_AT);
+    const tight = TIGHT_MAX * Math.min(1, Math.max(0, (strength - 0.4) / 0.55));
     const error = note.targetSemis - note.centerSemis;
     const lengthScale = 0.75 + 0.25 * smoothstep(0.06, 0.15, semis.length * frameSec);
     // An uncertain note keeps the singer's steady offset correction but only part of the rest.
@@ -630,8 +723,8 @@ function shiftTrack(
   for (let i = 0; i < n; i++)
     if (!inNote[i]) raw[i] *= 1 - smoothstep(fadeFrom, fadeTo, distance[i]);
 
-  const hard = smoothstep(HARD_TUNE_FROM, 1, strength);
-  if (hard > 0) {
+  const hardAt = strengthAt.map((v) => smoothstep(HARD_TUNE_FROM, 1, v));
+  if (hardAt.some((h) => h > 0)) {
     // Inside a note, the snap target is the note's own — a wide vibrato swings past the halfway
     // point to the next semitone, and following it frame by frame would warble between the two.
     // Between notes (glides, scoops, blips too short to be one), each frame snaps on its own, held
@@ -656,17 +749,18 @@ function shiftTrack(
       ) {
         held = candidate;
       }
-      raw[i] += (held - s - raw[i]) * hard;
+      if (hardAt[i] <= 0) continue;
+      raw[i] += (held - s - raw[i]) * hardAt[i];
       active[i] = 1;
     }
   }
 
-  const retuneMs = (48 - 45 * strength) * (1 - hard) + 0.5 * hard;
-  const alpha = 1 - Math.exp(-(frameSec * 1000) / retuneMs);
   const shifts = new Float32Array(n);
   let state = 0;
   for (let i = 0; i < n; i++) {
-    state += (raw[i] - state) * alpha;
+    const hard = hardAt[i];
+    const retuneMs = (48 - 45 * strengthAt[i]) * (1 - hard) + 0.5 * hard;
+    state += (raw[i] - state) * (1 - Math.exp(-(frameSec * 1000) / retuneMs));
     shifts[i] = state + detail[i] * (1 - hard);
     if (!active[i] && i > 0 && active[i - 1] && Math.abs(state) > 0.002) active[i] = 1;
   }
@@ -674,20 +768,29 @@ function shiftTrack(
   // drift correction let go within one frame and the voice dropped 30-50 cents at once — a jump
   // that wasn't sung. Limited forward, then backward, so it's spread evenly around where it was.
   // Hard-tune's deliberate note-to-note steps are exempt in proportion.
-  const maxStep = (MAX_SHIFT_RATE * frameSec) / Math.max(1e-3, 1 - hard);
+  const maxStep = (i: number) => (MAX_SHIFT_RATE * frameSec) / Math.max(1e-3, 1 - hardAt[i]);
   for (let i = 1; i < n; i++)
-    shifts[i] = Math.min(shifts[i - 1] + maxStep, Math.max(shifts[i - 1] - maxStep, shifts[i]));
+    shifts[i] = Math.min(
+      shifts[i - 1] + maxStep(i),
+      Math.max(shifts[i - 1] - maxStep(i), shifts[i]),
+    );
   for (let i = n - 2; i >= 0; i--)
-    shifts[i] = Math.min(shifts[i + 1] + maxStep, Math.max(shifts[i + 1] - maxStep, shifts[i]));
+    shifts[i] = Math.min(
+      shifts[i + 1] + maxStep(i),
+      Math.max(shifts[i + 1] - maxStep(i), shifts[i]),
+    );
   // Note lock: inside each note, every frame pulled onto the note itself by `lock` — the voice's
   // own fast wobble (real: the detector reads a steady tone to 0.1 cent) taken out, the steady,
   // tuned sound. Only inside notes, eased in over the attack and out over the tail like the rest,
   // so it never makes the robotic part of hard-tune: the instant jump from note to note and the
   // stair-steps through a slide between them.
-  const lock = LOCK_MAX * smoothstep(0.85, 0.95, strength) * (1 - hard);
   const lockRamp = LOCK_RAMP_SEC / frameSec;
-  if (lock > 0) {
-    for (const note of notes) {
+  for (const note of notes) {
+    const strength = noteStrength(note);
+    const lock =
+      LOCK_MAX * smoothstep(0.85, 0.95, strength) * (1 - smoothstep(HARD_TUNE_FROM, 1, strength));
+    if (lock <= 0) continue;
+    {
       const len = note.end - note.start;
       for (let k = 0; k < len; k++) {
         const i = note.start + k;
@@ -722,13 +825,12 @@ const FULL_CENTER_AT = 0.7;
 const DRIFT_MAX = 1;
 const FULL_DRIFT_AT = 0.8;
 const DRIFT_RADIUS_SEC = 0.06;
-/** How much of a note's fast movement (vibrato, wobble — what's left after drift) is taken out at
- * AI mastering's strength. 0.3 left the tuning inaudible: measured on the owner's real takes, only
- * about half of each note landed within 15 cents of it, with ~16 cents of wobble left, and they
- * heard no autotune at all (2026-11-30), and at 0.7 still asked for "a little more". At 0.85
- * notes sit locked on pitch — the sound of a tuned pop lead (68-85% within 15 cents at AI
- * mastering's strength, ~8 cents of wobble) — while a trace of vibrato keeps it a voice. Short of 1, the flat, robotic hard-tune at the top of the slider. (The "pulled" words
- * once blamed on narrowing were notes aimed at the wrong target — fixed by the singer offset.) */
+/** How much of a note's fast movement (vibrato, wobble — what's left after drift) is taken out,
+ * reached at 0.95 strength and scaled down below it (from 0.4). A fixed 0.3 left the tuning
+ * inaudible to the owner (2026-11-30); at the top, notes sit locked on pitch while a trace of
+ * vibrato keeps it a voice — short of 1, the flat, robotic hard-tune at the top of the slider.
+ * (The "pulled" words once blamed on narrowing were notes aimed at the wrong target — fixed by the
+ * singer offset.) */
 const TIGHT_MAX = 0.85;
 /** Note lock (see shiftTrack): how much of each frame inside a note is pulled onto the note itself
  * — the voice's own fast wobble taken out — reached at 0.95. It's what made the tuning audible:
@@ -742,8 +844,9 @@ const LOCK_RAMP_SEC = 0.06;
 const ATTACK_SEC = 0.05;
 const ATTACK_MIN_SEC = 0.035;
 
-/** Strength where hard-tune starts fading in (see shiftTrack) — above AI mastering's 0.92-0.95, so
- * the instant note-to-note jumps and stair-stepped slides stay the slider's deliberate effect. */
+/** Strength where hard-tune starts fading in (see shiftTrack) — well above AI mastering's range
+ * (AUTO_MAX), so the instant note-to-note jumps and stair-stepped slides stay the slider's
+ * deliberate effect. */
 const HARD_TUNE_FROM = 0.96;
 /** Semitones: in hard-tune, how much closer another note must be before the snap moves to it. */
 const HARD_TUNE_HYSTERESIS = 0.2;
@@ -893,8 +996,8 @@ function pitchMarks(data: Float32Array, sampleRate: number, track: PitchTrack) {
 
 /**
  * Destructively retunes the buffer: track the sung pitch, split it into notes, decide a per-frame
- * shift (see shiftTrack), and resynthesize with PSOLA. `strength` is 0-1 — AI mastering uses
- * 0.8-0.9, the "natural but in tune" range pitch-editing guides recommend; 1 is full correction.
+ * shift (see shiftTrack), and resynthesize with PSOLA. `strength` is 0-1 (the slider), or
+ * "auto" — AI mastering's phrase-by-phrase strength (see autoStrengthCurve); 1 is hard-tune.
  * Notes are aimed at the song's scale when one is given (see targetNoteFreq), on the backing
  * track's own tuning (`referenceA4`, see song-analysis.ts's tuningCents). Only the stretches
  * actually being moved come from the resynthesis, crossfaded in and out over ~10ms; the rest of
@@ -903,40 +1006,57 @@ function pitchMarks(data: Float32Array, sampleRate: number, track: PitchTrack) {
  */
 export function applyPitchCorrection(
   buffer: AudioBuffer,
-  strength: number,
+  strength: PitchStrength,
   scale?: readonly number[],
   referenceA4 = 440,
-): void {
+): TunedStrength {
   const channels = Array.from({ length: buffer.numberOfChannels }, (_, ch) =>
     buffer.getChannelData(ch),
   );
-  correctPitchChannels(channels, buffer.sampleRate, strength, scale, referenceA4);
+  return correctPitchChannels(channels, buffer.sampleRate, strength, scale, referenceA4);
 }
 
-/** applyPitchCorrection on raw channels, in place — the form a worker can run. */
+/** applyPitchCorrection on raw channels, in place — the form a worker can run. Returns the
+ * strength it tuned at (see TunedStrength). */
 export function correctPitchChannels(
   channels: Float32Array[],
   sampleRate: number,
-  strength: number,
+  strength: PitchStrength,
   scale?: readonly number[],
   referenceA4 = 440,
-): void {
-  const clampedStrength = Math.min(1, Math.max(0, strength));
-  if (clampedStrength <= 0 || channels.length === 0) return;
+): TunedStrength {
+  const fixed = strength === "auto" ? null : Math.min(1, Math.max(0, strength));
+  if (fixed === 0 || channels.length === 0) return UNTOUCHED;
   const data = channels[0];
   const track = trackPitch(data, sampleRate);
   const { notes, bias } = segmentNotes(track, sampleRate, scale, referenceA4);
-  if (notes.length === 0) return;
+  if (notes.length === 0) return UNTOUCHED;
+  const strengthAt =
+    fixed == null
+      ? autoStrengthCurve(track, notes, bias, sampleRate, scale, referenceA4)
+      : new Float32Array(track.f0.length).fill(fixed);
+  let sum = 0;
+  let frames = 0;
+  let low = Infinity;
+  let high = 0;
+  for (const note of notes) {
+    const at = strengthAt[(note.start + note.end) >> 1];
+    sum += at * (note.end - note.start);
+    frames += note.end - note.start;
+    low = Math.min(low, at);
+    high = Math.max(high, at);
+  }
+  const tuned = { average: sum / frames, low, high };
   const { shifts, active } = shiftTrack(
     track,
     notes,
-    clampedStrength,
+    strengthAt,
     sampleRate,
     scale,
     referenceA4,
     bias,
   );
-  if (!active.includes(1)) return;
+  if (!active.includes(1)) return UNTOUCHED;
   const frameOf = (sample: number) =>
     Math.min(
       shifts.length - 1,
@@ -962,6 +1082,7 @@ export function correctPitchChannels(
     const shifted = psola(channel, marks, periods, voiced, shiftAt, activeAt);
     for (let i = 0; i < n; i++) channel[i] += (shifted[i] - channel[i]) * mixAt[i];
   }
+  return tuned;
 }
 
 /**
@@ -1008,7 +1129,7 @@ type PitchJob =
       op: "correct";
       channels: Float32Array[];
       sampleRate: number;
-      strength: number;
+      strength: PitchStrength;
       scale?: number[];
       referenceA4: number;
     };
@@ -1021,8 +1142,14 @@ export function runPitchJob(job: PitchJob): { result: unknown; transfer: Transfe
       transfer: [],
     };
   }
-  correctPitchChannels(job.channels, job.sampleRate, job.strength, job.scale, job.referenceA4);
-  return { result: job.channels, transfer: job.channels.map((c) => c.buffer) };
+  const used = correctPitchChannels(
+    job.channels,
+    job.sampleRate,
+    job.strength,
+    job.scale,
+    job.referenceA4,
+  );
+  return { result: { channels: job.channels, used }, transfer: job.channels.map((c) => c.buffer) };
 }
 
 function runOffThread<T>(job: PitchJob, transfer: Transferable[], fallback: () => T): Promise<T> {
@@ -1069,20 +1196,26 @@ export function analyzePitchOffThread(
  * applyPitchCorrection on a worker thread. Works on copies and writes the corrected channels back
  * into `buffer` only if `commit()` (checked on arrival) still says yes — so a result that's been
  * overtaken (a newer slider value, AI mastering restarting, a different take loaded) never lands
- * on top of newer audio. Resolves true when it wrote.
+ * on top of newer audio. Resolves to the strength it tuned at (see correctPitchChannels) when it
+ * wrote, null when it didn't.
  */
 export async function applyPitchCorrectionOffThread(
   buffer: AudioBuffer,
-  strength: number,
+  strength: PitchStrength,
   scale?: readonly number[],
   referenceA4 = 440,
   commit: () => boolean = () => true,
-): Promise<boolean> {
-  if (Math.min(1, Math.max(0, strength)) <= 0) return commit();
+): Promise<TunedStrength | null> {
+  if (strength !== "auto" && Math.min(1, Math.max(0, strength)) <= 0) {
+    return commit() ? UNTOUCHED : null;
+  }
   const channels = Array.from({ length: buffer.numberOfChannels }, (_, ch) =>
     buffer.getChannelData(ch).slice(),
   );
-  const corrected = await runOffThread<Float32Array[]>(
+  const { channels: corrected, used } = await runOffThread<{
+    channels: Float32Array[];
+    used: TunedStrength;
+  }>(
     {
       op: "correct",
       channels,
@@ -1096,11 +1229,13 @@ export async function applyPitchCorrectionOffThread(
       const local = Array.from({ length: buffer.numberOfChannels }, (_, ch) =>
         buffer.getChannelData(ch).slice(),
       );
-      correctPitchChannels(local, buffer.sampleRate, strength, scale, referenceA4);
-      return local;
+      return {
+        channels: local,
+        used: correctPitchChannels(local, buffer.sampleRate, strength, scale, referenceA4),
+      };
     },
   );
-  if (!commit()) return false;
+  if (!commit()) return null;
   corrected.forEach((c, ch) => buffer.getChannelData(ch).set(c));
-  return true;
+  return used;
 }

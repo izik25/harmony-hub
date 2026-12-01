@@ -350,7 +350,7 @@ const en = {
     reportTuning:
       "The track is tuned {{cents}} cents away from standard pitch — your notes are tuned to the track itself",
     reportPitchFixed:
-      "Autotune {{pct}}%, set by your singing ({{offPct}}% of it was off the note): {{off}} of {{notes}} notes were off — average {{before}} → {{after}} cents. Every note brought onto its pitch and locked on, the slides between notes kept smooth — the tuned pop sound, not robotic",
+      "Autotune set line by line by your singing: {{range}} (average {{pct}}%) — light where you were on pitch, firmer where it wandered. {{off}} of {{notes}} notes were off — average {{before}} → {{after}} cents",
     reportPitchOk: "Pitch is accurate — left untouched",
     reportLowCut: "Low cut at {{hz}} Hz — just under your lowest note",
     reportBalance: "Voice placed {{db}} LU above the music — {{arrangement}}",
@@ -1235,7 +1235,7 @@ const he = {
     reportKeyScale: "סולם שזוהה: {{key}} — הגובה מתוקן לפי הסולם של השיר",
     reportTuning: "הפלייבק מכוון {{cents}} סנט מהכיוון הסטנדרטי — התווים שלך מכוונים לפלייבק עצמו",
     reportPitchFixed:
-      "אוטוטיון {{pct}}%, לפי השירה שלך ({{offPct}}% ממנה היה מחוץ לתו): {{off}} מתוך {{notes}} תווים היו לא מדויקים — ממוצע {{before}} → {{after}} סנט. כל תו הונח על הצליל שלו וננעל עליו, והמעברים בין התווים נשארו חלקים — הסאונד המכוון של פופ, לא רובוטי",
+      "אוטוטיון לפי השירה שלך, שורה אחרי שורה: {{range}} (ממוצע {{pct}}%) — עדין איפה ששרת מדויק, חזק יותר איפה שברחת. {{off}} מתוך {{notes}} תווים היו לא מדויקים — ממוצע {{before}} → {{after}} סנט",
     reportPitchOk: "הגובה מדויק — לא נגענו",
     reportLowCut: "חיתוך נמוכים ב-{{hz}}Hz — ממש מתחת לתו הכי נמוך שלך",
     reportBalance: "הקול הוצב {{db}}LU מעל המוזיקה — {{arrangement}}",
