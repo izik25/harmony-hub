@@ -24,7 +24,11 @@ import {
   publishToPlatforms,
   type PlatformStatusDTO,
 } from "@/functions/platforms";
-import { purchaseExport, EXPORT_PRICE_COINS } from "@/functions/export-audio";
+import {
+  purchaseExport,
+  EXPORT_PRICE_COINS,
+  EXPORT_FREE_FOR_ALL,
+} from "@/functions/export-audio";
 import { smartUploadMedia } from "@/lib/blob-upload";
 import { renderCoverVideo } from "@/lib/video-synthesis";
 import { downloadStudioExport } from "@/lib/studio-export";
@@ -418,7 +422,7 @@ export function PublishEverywhereModal({
             <p className="text-[11px] text-muted-foreground">
               {t("publishEverywhere.studioExportDesc")}
             </p>
-            {!currentUser?.isPro && (
+            {!EXPORT_FREE_FOR_ALL && !currentUser?.isPro && (
               <button
                 onClick={() => setProModalOpen(true)}
                 className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-accent underline"
@@ -434,6 +438,8 @@ export function PublishEverywhereModal({
           >
             {exportMutation.isPending ? (
               <Loader2 className="h-4 w-4 animate-spin" />
+            ) : EXPORT_FREE_FOR_ALL ? (
+              t("publishEverywhere.exportFree")
             ) : currentUser?.isPro ? (
               t("publishEverywhere.exportFreePro")
             ) : (

@@ -785,6 +785,7 @@ export const hi = {
     studioExportDesc: "मास्टर किया हुआ ट्रैक उसकी कवर इमेज के साथ डाउनलोड करें।",
     exportPrice: "{{coins}} सिक्के",
     exportFreePro: "मुफ़्त (Pro)",
+    exportFree: "मुफ़्त",
     exportDownloaded: "स्टूडियो एक्सपोर्ट डाउनलोड हुआ",
     goPro: "मुफ़्त डाउनलोड के लिए Pro बनें",
   },

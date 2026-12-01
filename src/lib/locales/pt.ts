@@ -794,6 +794,7 @@ export const pt = {
     studioExportDesc: "Baixe a faixa masterizada com a imagem de capa.",
     exportPrice: "{{coins}} moedas",
     exportFreePro: "Grátis (Pro)",
+    exportFree: "Grátis",
     exportDownloaded: "Exportação de estúdio baixada",
     goPro: "Seja Pro para downloads grátis",
   },

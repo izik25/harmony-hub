@@ -5,11 +5,14 @@ import { users, walletTransactions } from "@/db/schema";
 import { requireUserId } from "./auth";
 
 export const EXPORT_PRICE_COINS = 25;
+// Downloads are free for everyone for now — flip back to false to charge coins again.
+export const EXPORT_FREE_FOR_ALL = true;
 
 // Free for Pro subscribers, otherwise charges EXPORT_PRICE_COINS from the wallet — call this
 // right before handing the user their studio-quality download (publishEverywhere modal).
 export const purchaseExport = createServerFn({ method: "POST" }).handler(async () => {
   const userId = await requireUserId();
+  if (EXPORT_FREE_FOR_ALL) return { charged: 0 };
   const [user] = await db
     .select({ coinsBalance: users.coinsBalance, isPro: users.isPro })
     .from(users)

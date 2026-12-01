@@ -781,6 +781,7 @@ export const ko = {
     studioExportDesc: "마스터링된 트랙을 커버 이미지와 함께 다운로드하세요.",
     exportPrice: "{{coins}}코인",
     exportFreePro: "무료 (Pro)",
+    exportFree: "무료",
     exportDownloaded: "스튜디오 내보내기를 다운로드했어요",
     goPro: "Pro가 되면 무료로 다운로드",
   },

@@ -791,6 +791,7 @@ export const tr = {
     studioExportDesc: "Master edilmiş parçayı kapak görseliyle birlikte indir.",
     exportPrice: "{{coins}} jeton",
     exportFreePro: "Ücretsiz (Pro)",
+    exportFree: "Ücretsiz",
     exportDownloaded: "Stüdyo dışa aktarımı indirildi",
     goPro: "Ücretsiz indirmeler için Pro ol",
   },

@@ -795,6 +795,7 @@ export const ru = {
     studioExportDesc: "Скачайте смастеренный трек вместе с обложкой.",
     exportPrice: "{{coins}} монет",
     exportFreePro: "Бесплатно (Pro)",
+    exportFree: "Бесплатно",
     exportDownloaded: "Студийный экспорт скачан",
     goPro: "Оформите Pro для бесплатных загрузок",
   },

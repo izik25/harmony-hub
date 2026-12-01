@@ -800,6 +800,7 @@ export const fr = {
     studioExportDesc: "Télécharge le morceau masterisé avec son image de couverture.",
     exportPrice: "{{coins}} pièces",
     exportFreePro: "Gratuit (Pro)",
+    exportFree: "Gratuit",
     exportDownloaded: "Export studio téléchargé",
     goPro: "Passe Pro pour des téléchargements gratuits",
   },

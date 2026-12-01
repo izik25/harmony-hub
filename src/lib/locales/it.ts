@@ -797,6 +797,7 @@ export const it = {
     studioExportDesc: "Scarica il brano masterizzato con la sua copertina.",
     exportPrice: "{{coins}} monete",
     exportFreePro: "Gratis (Pro)",
+    exportFree: "Gratis",
     exportDownloaded: "Esportazione studio scaricata",
     goPro: "Diventa Pro per download gratuiti",
   },

@@ -785,6 +785,7 @@ export const ja = {
     studioExportDesc: "マスタリング済みのトラックをカバー画像付きでダウンロード。",
     exportPrice: "{{coins}}コイン",
     exportFreePro: "無料（Pro）",
+    exportFree: "無料",
     exportDownloaded: "スタジオ書き出しをダウンロードしました",
     goPro: "Proなら無料でダウンロード",
   },

@@ -798,6 +798,7 @@ export const es = {
     studioExportDesc: "Descarga la pista masterizada con su imagen de portada.",
     exportPrice: "{{coins}} monedas",
     exportFreePro: "Gratis (Pro)",
+    exportFree: "Gratis",
     exportDownloaded: "Exportación de estudio descargada",
     goPro: "Hazte Pro para descargar gratis",
   },

@@ -798,6 +798,7 @@ export const de = {
     studioExportDesc: "Lade den gemasterten Track mit seinem Coverbild herunter.",
     exportPrice: "{{coins}} Münzen",
     exportFreePro: "Kostenlos (Pro)",
+    exportFree: "Kostenlos",
     exportDownloaded: "Studio-Export heruntergeladen",
     goPro: "Werde Pro für kostenlose Downloads",
   },

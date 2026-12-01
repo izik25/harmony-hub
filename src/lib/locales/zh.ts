@@ -769,6 +769,7 @@ export const zh = {
     studioExportDesc: "下载完成母带处理的作品及其封面图。",
     exportPrice: "{{coins}} 金币",
     exportFreePro: "免费（Pro）",
+    exportFree: "免费",
     exportDownloaded: "录音棚导出已下载",
     goPro: "成为 Pro 即可免费下载",
   },
