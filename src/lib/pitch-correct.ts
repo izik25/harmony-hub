@@ -52,6 +52,12 @@ function lowpass(data: Float32Array, sampleRate: number, hz: number): Float32Arr
  * falls outside the key is pulled to the closer in-key neighbor instead, since that's almost always
  * a missed note — unless it's already sung within 30 cents of that out-of-key semitone, which is a
  * deliberate chromatic/blue note sung in tune and is left where the singer put it.
+ *
+ * Studio doesn't pass a scale (since 2026-12-03): the songs sung here (Mizrahi, Israeli pop) are
+ * full of notes outside a major/minor scale — on the owner's takes a quarter of the notes sat
+ * outside even the best-fitting one — so the scale sent 8-14% of notes a semitone away from what
+ * was sung, which the owner heard as tuning that adds wrong notes and jumps. Chromatic targets
+ * plus the held-back correction of ambiguous notes (see retargetForSinger) leave those alone.
  */
 export function targetNoteFreq(freq: number, scale?: readonly number[], referenceA4 = 440): number {
   const semitones = 12 * Math.log2(freq / referenceA4);
@@ -646,8 +652,12 @@ function shiftTrack(
   const attackFramesFor = (strength: number) =>
     (ATTACK_SEC - (ATTACK_SEC - ATTACK_MIN_SEC) * smoothstep(0.85, 0.95, strength)) / frameSec;
   const noteStrength = (note: Note) => strengthAt[(note.start + note.end) >> 1];
+  // Where each note's center is moved to (see centerShift) — what the lock below pulls onto. Not
+  // straight to targetSemis: a note held back for being ambiguous would be dragged toward a note
+  // the singer may not have meant.
+  const landSemis = new Float32Array(notes.length);
 
-  for (const note of notes) {
+  for (const [index, note] of notes.entries()) {
     const { semis } = note;
     const strength = noteStrength(note);
     const attackFrames = attackFramesFor(strength);
@@ -660,6 +670,7 @@ function shiftTrack(
     const sureError = error + (1 - note.confidence) * note.residual;
     const centerShift =
       sureError * centerAmount * lengthScale * smoothstep(0.01, 0.05, Math.abs(sureError));
+    landSemis[index] = note.centerSemis + centerShift;
     const slow = boxSmooth(semis, driftRadius);
     for (let i = 0; i < semis.length; i++) {
       const wander = slow[i] - note.centerSemis;
@@ -785,20 +796,18 @@ function shiftTrack(
   // so it never makes the robotic part of hard-tune: the instant jump from note to note and the
   // stair-steps through a slide between them.
   const lockRamp = LOCK_RAMP_SEC / frameSec;
-  for (const note of notes) {
+  for (const [index, note] of notes.entries()) {
     const strength = noteStrength(note);
     const lock =
       LOCK_MAX * smoothstep(0.85, 0.95, strength) * (1 - smoothstep(HARD_TUNE_FROM, 1, strength));
     if (lock <= 0) continue;
-    {
-      const len = note.end - note.start;
-      for (let k = 0; k < len; k++) {
-        const i = note.start + k;
-        const f0 = track.f0[i];
-        if (f0 == null) continue;
-        const w = lock * smoothstep(0, lockRamp, k) * smoothstep(0, lockRamp, len - 1 - k);
-        shifts[i] += (note.targetSemis - toSemis(f0, referenceA4) - shifts[i]) * w;
-      }
+    const len = note.end - note.start;
+    for (let k = 0; k < len; k++) {
+      const i = note.start + k;
+      const f0 = track.f0[i];
+      if (f0 == null) continue;
+      const w = lock * smoothstep(0, lockRamp, k) * smoothstep(0, lockRamp, len - 1 - k);
+      shifts[i] += (landSemis[index] - toSemis(f0, referenceA4) - shifts[i]) * w;
     }
   }
   for (let i = 1; i < n; i++) if (!active[i] && Math.abs(shifts[i]) > 0.002) active[i] = 1;
@@ -874,12 +883,21 @@ function psola(
   const weight = new Float32Array(n);
   let k = 0;
   let ts = marks.length > 0 ? marks[0] : 0;
+  let wasResync = true;
   while (ts < n && marks.length > 0) {
     while (k + 1 < marks.length && Math.abs(marks[k + 1] - ts) <= Math.abs(marks[k] - ts)) k++;
     const m = marks[k];
     const period = periods[k];
     const half = Math.max(2, Math.round(period));
     const resync = !voiced[k] || !activeAt(Math.round(ts));
+    // Entering a moved stretch: start on the pulse itself. Coming out of the ~6ms unvoiced steps,
+    // `ts` lands anywhere up to a period from the first voiced mark; that offset then rode along
+    // the whole stretch, leaving `ts` near halfway between pulses, where the nearest-mark pick
+    // flipped back and forth — a cycle repeated here, one skipped there, heard as little jumps and
+    // octave blips even with no shift at all (only 83-91% of frames within 10 cents of the input
+    // at a shift of 0, measured on real takes; 99-100% with this and the spacing below).
+    if (!resync && wasResync) ts = m;
+    wasResync = resync;
     const shift = resync ? 0 : shiftAt(Math.round(ts));
     const dst = resync ? m : Math.round(ts);
     for (let j = -half; j <= half; j++) {
@@ -890,7 +908,18 @@ function psola(
       out[d] += input[src] * w;
       weight[d] += w;
     }
-    const next = (resync ? m : ts) + (resync ? period : period / 2 ** (shift / 12));
+    // Each grain is followed by the next one at its own pulse's real distance to the next pulse,
+    // scaled — the voice's own cycle-to-cycle timing, so with no shift every grain goes back
+    // where it came from, and a mark placed a little off its pulse is cancelled by its own grain
+    // instead of being written into the output. The smoothed period stands in at a slipped mark.
+    const spacing =
+      !resync &&
+      k + 1 < marks.length &&
+      voiced[k + 1] &&
+      Math.abs((marks[k + 1] - m) / period - 1) < 0.2
+        ? marks[k + 1] - m
+        : period;
+    const next = (resync ? m : ts) + (resync ? period : spacing / 2 ** (shift / 12));
     // Always move forward, even through a run of marks bunched closer than a period.
     ts = Math.max(next, ts + 1);
   }
@@ -912,7 +941,8 @@ function psola(
  * jitters by tens of cents frame to frame on a phone take, and spacing grains by it wrote the
  * jitter into the output as a rough warble on every corrected note. Measured on real phone takes
  * shifted by a constant 30 cents: frames landing within ±10 cents of the shift went from 49-65% to
- * 81-89%.
+ * 81-89%. (psola itself now steps grain to grain by the marks' real spacing; this smoothed period
+ * sizes the grains and stands in where a mark slipped.)
  */
 const MARK_PERIOD_SPAN = 2;
 

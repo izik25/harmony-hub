@@ -215,9 +215,6 @@ function StudioPage() {
   // in — like the gate, re-applied after every rebuild from the original, after pitch correction
   // (it rides the level of what's actually heard).
   const prepAppliedRef = useRef(false);
-  // The song's scale (from analyzeSong) that pitch correction aims at — undefined until AI
-  // mastering has detected a confident key for this take, which means "nearest semitone".
-  const pitchScaleRef = useRef<number[] | undefined>(undefined);
   // The backing track's own A4 (from analyzeSong's tuningCents) — notes are tuned to the music,
   // not to a standard the music may not be at.
   const referenceA4Ref = useRef(440);
@@ -303,7 +300,7 @@ function StudioPage() {
       pitchPendingRef.current = applyPitchCorrectionOffThread(
         buffer,
         clamped,
-        pitchScaleRef.current,
+        undefined,
         referenceA4Ref.current,
         current,
       ).then((used) => {
@@ -530,7 +527,6 @@ function StudioPage() {
     chainRef.current = chain;
     gateAppliedRef.current = false;
     prepAppliedRef.current = false;
-    pitchScaleRef.current = undefined;
     referenceA4Ref.current = 440;
     masterRunRef.current++;
     setMasterStage("idle");
@@ -803,14 +799,12 @@ function StudioPage() {
       });
       if (!(await step("tuning"))) return;
 
-      const scale = song.key && song.key.confidence >= 0.6 ? song.key.scale : undefined;
-      pitchScaleRef.current = scale;
+      // Notes are tuned to the nearest semitone the singer meant, never pushed into the detected
+      // key's scale — the songs here are full of notes outside major/minor, and the scale moved
+      // 8-14% of them a semitone off what was sung (see targetNoteFreq). Hence no scale below.
       if (song.key) {
         const keyName = `${NOTE_NAMES[song.key.tonic]} ${t(song.key.mode === "major" ? "studio.modeMajor" : "studio.modeMinor")}`;
-        lines.push({
-          key: scale ? "studio.reportKeyScale" : "studio.reportKey",
-          values: { key: keyName },
-        });
+        lines.push({ key: "studio.reportKey", values: { key: keyName } });
       }
       // Small offsets are left at A440: under 3 cents nobody hears the difference, and it keeps a
       // marginal measurement from moving anything.
@@ -821,7 +815,7 @@ function StudioPage() {
       if (tuning !== 0) {
         lines.push({ key: "studio.reportTuning", values: { cents: Math.round(Math.abs(tuning)) } });
       }
-      const pitchBefore = await analyzePitchOffThread(buffer, scale, referenceA4);
+      const pitchBefore = await analyzePitchOffThread(buffer, undefined, referenceA4);
       if (stale()) return;
       const strength = pitchStrengthFor(pitchBefore);
       let tunedAt = 0;
@@ -830,7 +824,7 @@ function StudioPage() {
         const tuned = applyPitchCorrectionOffThread(
           buffer,
           strength,
-          scale,
+          undefined,
           referenceA4,
           () => !stale(),
         );
@@ -841,7 +835,7 @@ function StudioPage() {
         const low = Math.round(used.low * 100);
         const high = Math.round(used.high * 100);
         tunedRange = low === high ? `${low}%` : `${low}%-${high}%`;
-        const pitchAfter = await analyzePitchOffThread(buffer, scale, referenceA4);
+        const pitchAfter = await analyzePitchOffThread(buffer, undefined, referenceA4);
         if (stale()) return;
         lines.push({
           key: "studio.reportPitchFixed",

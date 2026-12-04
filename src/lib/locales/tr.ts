@@ -306,7 +306,6 @@ export const tr = {
     modeMinor: "minör",
     reportGate: "Cümleler arasındaki arka plan gürültüsü temizlendi",
     reportKey: "Algılanan ton: {{key}}",
-    reportKeyScale: "Algılanan ton: {{key}} — perde şarkının gamına göre düzeltiliyor",
     reportTuning:
       "Parça standart akorttan {{cents}} sent sapmış — notaların parçanın kendisine göre ayarlanır",
     reportPitchFixed:

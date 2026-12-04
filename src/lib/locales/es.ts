@@ -308,8 +308,6 @@ export const es = {
     modeMinor: "menor",
     reportGate: "Se eliminó el ruido de fondo entre frases",
     reportKey: "Tonalidad detectada: {{key}}",
-    reportKeyScale:
-      "Tonalidad detectada: {{key}} — la afinación se corrige hacia la escala de la canción",
     reportTuning:
       "La pista está afinada {{cents}} cents lejos de la afinación estándar; tus notas se afinan a la propia pista",
     reportPitchFixed:

@@ -304,7 +304,6 @@ export const ja = {
     modeMinor: "マイナー",
     reportGate: "フレーズ間の背景ノイズを除去",
     reportKey: "検出されたキー：{{key}}",
-    reportKeyScale: "検出されたキー：{{key}} — 曲のスケールに向けてピッチを補正",
     reportTuning:
       "トラックは標準ピッチから{{cents}}セントずれてチューニングされています — 音程はトラック自体に合わせます",
     reportPitchFixed:

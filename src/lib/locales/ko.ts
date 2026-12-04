@@ -304,7 +304,6 @@ export const ko = {
     modeMinor: "단조",
     reportGate: "프레이즈 사이의 배경 소음 제거",
     reportKey: "감지된 키: {{key}}",
-    reportKeyScale: "감지된 키: {{key}} — 곡의 스케일에 맞춰 음정을 보정해요",
     reportTuning:
       "트랙이 표준 피치에서 {{cents}}센트 벗어나 있어요 — 음정은 트랙 자체에 맞춰 조율해요",
     reportPitchFixed:

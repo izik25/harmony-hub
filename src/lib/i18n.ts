@@ -346,7 +346,6 @@ const en = {
     modeMinor: "minor",
     reportGate: "Removed background noise between phrases",
     reportKey: "Detected key: {{key}}",
-    reportKeyScale: "Detected key: {{key}} — pitch is corrected toward the song's scale",
     reportTuning:
       "The track is tuned {{cents}} cents away from standard pitch — your notes are tuned to the track itself",
     reportPitchFixed:
@@ -1233,7 +1232,6 @@ const he = {
     modeMinor: "מינור",
     reportGate: "הוסר רעש רקע בין המשפטים",
     reportKey: "סולם שזוהה: {{key}}",
-    reportKeyScale: "סולם שזוהה: {{key}} — הגובה מתוקן לפי הסולם של השיר",
     reportTuning: "הפלייבק מכוון {{cents}} סנט מהכיוון הסטנדרטי — התווים שלך מכוונים לפלייבק עצמו",
     reportPitchFixed:
       "אוטוטיון לפי השירה שלך, שורה אחרי שורה: {{range}} (ממוצע {{pct}}%) — עדין איפה ששרת מדויק, חזק יותר איפה שברחת. {{off}} מתוך {{notes}} תווים היו לא מדויקים — ממוצע {{before}} → {{after}} סנט",
@@ -2115,7 +2113,6 @@ const ar = {
     modeMinor: "مينور",
     reportGate: "أُزيلت ضوضاء الخلفية بين الجمل",
     reportKey: "المقام المكتشف: {{key}}",
-    reportKeyScale: "المقام المكتشف: {{key}} — تُصحَّح الطبقة نحو سلّم الأغنية",
     reportTuning:
       "المقطع الموسيقي مضبوط على بُعد {{cents}} سنت من الطبقة القياسية — نغماتك تُضبط على المقطع نفسه",
     reportPitchFixed:

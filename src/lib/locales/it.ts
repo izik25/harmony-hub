@@ -309,8 +309,6 @@ export const it = {
     modeMinor: "minore",
     reportGate: "Rimosso il rumore di fondo tra le frasi",
     reportKey: "Tonalità rilevata: {{key}}",
-    reportKeyScale:
-      "Tonalità rilevata: {{key}}: l'intonazione viene corretta verso la scala del brano",
     reportTuning:
       "Il brano è accordato a {{cents}} cent dal diapason standard: le tue note vengono intonate sul brano stesso",
     reportPitchFixed:

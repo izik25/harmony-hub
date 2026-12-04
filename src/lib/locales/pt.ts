@@ -307,7 +307,6 @@ export const pt = {
     modeMinor: "menor",
     reportGate: "Ruído de fundo removido entre as frases",
     reportKey: "Tom detectado: {{key}}",
-    reportKeyScale: "Tom detectado: {{key}} — a afinação é corrigida para a escala da música",
     reportTuning:
       "A faixa está afinada {{cents}} cents fora do padrão — suas notas são afinadas pela própria faixa",
     reportPitchFixed:

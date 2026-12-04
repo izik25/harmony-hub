@@ -309,8 +309,6 @@ export const fr = {
     modeMinor: "mineur",
     reportGate: "Bruit de fond supprimé entre les phrases",
     reportKey: "Tonalité détectée : {{key}}",
-    reportKeyScale:
-      "Tonalité détectée : {{key}} — la justesse est corrigée vers la gamme de la chanson",
     reportTuning:
       "Le morceau est accordé à {{cents}} cents du diapason standard — tes notes sont accordées sur le morceau lui-même",
     reportPitchFixed:
