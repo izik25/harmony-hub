@@ -135,7 +135,9 @@ function FeedEmpty() {
 function FeedSlider({ posts, onNearEnd }: { posts: FeedPostDTO[]; onNearEnd: () => void }) {
   const [commentsFor, setCommentsFor] = useState<string | null>(null);
   const [giftFor, setGiftFor] = useState<FeedPostDTO | null>(null);
-  const [activeId, setActiveId] = useState<string | null>(null);
+  // The first post is the playing one from the very first render — not a frame later, once the
+  // observer below has reported — so its media starts loading (and playing) immediately.
+  const [activeId, setActiveId] = useState<string | null>(() => posts[0]?.id ?? null);
   const [muted, setMuted] = useState(true);
   const [hasInteracted, setHasInteracted] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -192,12 +194,16 @@ function FeedSlider({ posts, onNearEnd }: { posts: FeedPostDTO[]; onNearEnd: () 
       className="h-dvh snap-y snap-mandatory overflow-y-auto no-scrollbar"
     >
       {posts.map((p, i) => {
-        // Full preload for the playing post, a lightweight metadata head-start for its immediate
-        // neighbor (whichever way the user scrolls next), nothing for everything else — loading
-        // audio for all 50 feed posts at once (the old blanket "metadata" preload) is exactly
-        // what was making the very first post take forever to start.
+        // Full preload for the playing post and the next one down (where a swipe almost always
+        // goes, so it's already buffered when it arrives), a metadata head-start for the one
+        // above, nothing for everything else — loading all 50 feed posts at once (the old blanket
+        // "metadata" preload) is exactly what was making the very first post take forever.
         const preload =
-          p.id === activeId ? "auto" : Math.abs(i - activeIndex) === 1 ? "metadata" : "none";
+          p.id === activeId || i === activeIndex + 1
+            ? "auto"
+            : i === activeIndex - 1
+              ? "metadata"
+              : "none";
         return (
           <FeedItem
             key={p.id}
@@ -251,7 +257,9 @@ function FeedItem({
     const audio = audioRef.current;
     if (!audio) return;
     if (active) {
-      audio.currentTime = 0;
+      // Back to the top when scrolled back to — but a post that hasn't played yet is already
+      // there, and a needless seek only delays its first frame.
+      if (audio.currentTime > 0) audio.currentTime = 0;
       audio.play().catch(() => {});
     } else {
       audio.pause();

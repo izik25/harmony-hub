@@ -1,6 +1,8 @@
 import "dotenv/config";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { mkdir, copyFile, unlink, access, readFile } from "node:fs/promises";
 import { eq, notInArray } from "drizzle-orm";
 import { put, head, del } from "@vercel/blob";
@@ -43,16 +45,40 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
+/** The file's bytes with the moov moved up front and any fragments merged (ffmpeg, no
+ * re-encode). Without ffmpeg on PATH the file goes up as it is, with a warning. */
+async function faststart(source: string): Promise<Buffer> {
+  const out = path.join(tmpdir(), `karaoke-fs-${process.pid}-${Date.now()}.mp4`);
+  try {
+    const args = ["-y", "-v", "error", "-i", source, "-map", "0:v?", "-map", "0:a?", "-c", "copy"];
+    execFileSync("ffmpeg", [...args, "-movflags", "+faststart", out]);
+    return await readFile(out);
+  } catch {
+    console.warn(`! ${path.basename(source)}: ffmpeg faststart failed — uploading as-is`);
+    return readFile(source);
+  } finally {
+    await unlink(out).catch(() => {});
+  }
+}
+
 async function ensureServed({ file, source }: KaraokeSource): Promise<string> {
   const served = safeFilename(file);
 
   if (USE_BLOB) {
-    const pathname = `karaoke/${served}`;
-    try {
-      const info = await head(pathname);
-      return info.url;
-    } catch {
-      const buffer = await readFile(source);
+    // "-fs" is the faststart copy (moov up front, no fragments — starts and seeks right away in
+    // a browser). Tracks uploaded before that are remuxed to it under that new name, the old file
+    // kept for drafts still pointing at it; this prefers it, then a legacy upload that was
+    // already fine, and uploads anything new under the -fs name.
+    const pathname = `karaoke/${served.replace(/\.mp4$/, "-fs.mp4")}`;
+    for (const candidate of [pathname, `karaoke/${served}`]) {
+      try {
+        return (await head(candidate)).url;
+      } catch {
+        // not there — next
+      }
+    }
+    {
+      const buffer = await faststart(source);
       const blob = await put(pathname, buffer, {
         access: "public",
         addRandomSuffix: false,

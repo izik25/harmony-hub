@@ -59,7 +59,7 @@ import { smartUploadMedia } from "@/lib/blob-upload";
 import { createDraft } from "@/functions/posts";
 import { listGiftCatalog, buyFilterForSelf } from "@/functions/wallet";
 import { listKaraokeArtists, listKaraokeTracks, getKaraokeTrack } from "@/functions/karaoke";
-import { processRecording } from "@/lib/mix-recording";
+import { prefetchMedia, rememberMedia } from "@/lib/media-cache";
 import { commitCheckpoint, trimCheckpoint } from "@/lib/audio-splice";
 import * as videoSplice from "@/lib/video-splice";
 import { openSelfieCamera, buildCombinedRecorder } from "@/lib/camera-capture";
@@ -88,15 +88,6 @@ type KaraokeTrack = Awaited<ReturnType<typeof listKaraokeTracks>>[number];
 type KaraokeArtist = Awaited<ReturnType<typeof listKaraokeArtists>>[number];
 
 const BAR_COUNT = 48;
-// Starting balance for the initial auto-mix — matches the Mix Balance defaults in studio.tsx, a
-// touch under the vocal / a touch over the backing track so the take doesn't drown out the
-// instrumental out of the gate. The user re-balances (and hears the result) from Studio, which
-// now owns this entirely; record.tsx's only job is to get a take onto the Studio screen fast.
-// Nudged closer together from 1.25/0.85: the backing track was sitting too far under the vocal
-// by default, and the vocal gain was hot enough to leave the limiter downstream (see
-// mix-recording.ts) doing more work than it needed to.
-const DEFAULT_VOCAL_GAIN = 1.15;
-const DEFAULT_BACKING_GAIN = 0.95;
 // How loud the monitor feeds your voice into the headphones. Fixed, with no settings to dial in:
 // the monitor just works as soon as headphones are on. A version that added +10dB of makeup gain
 // on top of this distorted and brought the room's hiss up with the voice, and 0.55 on the raw
@@ -1119,7 +1110,7 @@ function RecordPage() {
   // On a phone especially, the backing track plays out of the speaker right next to the mic and
   // bleeds straight into the recording. Ducking playback while actively recording (still clearly
   // audible to follow along, just quieter) cuts down how much of that bleed reaches the mic in
-  // the first place — the noise gate in processRecording only cleans up what's left over.
+  // the first place — Studio's cleanup only has to deal with what's left over.
   //
   // With headphones there's no speaker for the backing to bleed from, so it stays at full volume:
   // ducking it there only dropped the beat in the singer's ears the moment recording started and
@@ -1130,54 +1121,33 @@ function RecordPage() {
       videoRef.current.volume = phase === "recording" && !headphonesOn ? 0.35 : 1;
   }, [phase, selectedTrack, headphonesOn]);
 
-  // Turns a finished take straight into a Studio session: mixes the raw recording with whatever
-  // karaoke backing was used (same offline pipeline as before), uploads both the mixed result and
-  // the raw stem (so Studio's Mix Balance section can re-bake a different vocal/playback balance
-  // later), creates the draft, and lands on Studio — no separate "Save" tap in between.
+  // Turns a finished take straight into a Studio session: uploads the raw take, creates the draft
+  // and lands on Studio — no separate "Save" tap in between. No mixdown here: Studio rebuilds the
+  // vocal and backing stems from the raw take itself (prepareStems) and renders the final mix on
+  // publish, so a mix made here was never heard. Making it anyway meant downloading the whole
+  // backing video, cleaning and rendering the take on the phone before Studio could even open —
+  // on a phone that ran past its 30s limit (2026-12-05) and the take was saved unprocessed.
+  // Until Studio publishes, the draft's audioUrl is the raw take.
   const finishMutation = useMutation({
     mutationFn: async (rawBlob: Blob) => {
-      // A camera take's rawBlob is a video file, but AudioContext.decodeAudioData transparently
-      // extracts just its audio track (verified against a real recorded take) — so
-      // processRecording (audio-only in, audio-only out) needs zero changes to run on it, and a
-      // camera take gets a completely normal audioUrl/rawVocalUrl for free, same as any other
-      // take. rawBlob is uploaded once either way, and camera mode just also points videoUrl at
-      // that same upload — no separate "clean audio" extraction/upload needed.
-      let mixedBlob: Blob;
-      try {
-        mixedBlob = await Promise.race([
-          processRecording(rawBlob, selectedTrack?.videoUrl, {
-            vocalGain: DEFAULT_VOCAL_GAIN,
-            backingGain: DEFAULT_BACKING_GAIN,
-            backingPitchSemitones: pitchSemitones,
-            backingStartOffsetSeconds: segmentStart,
-            recordLatencySeconds: recordLatencyRef.current,
-          }),
-          new Promise<Blob>((_, reject) =>
-            setTimeout(() => reject(new Error("processing timed out")), 30_000),
-          ),
-        ]);
-      } catch (err) {
-        console.error(err);
-        toast.error(t("record.processFailed"));
-        mixedBlob = rawBlob; // keep the take rather than losing it
-      }
-
-      const ext = mixedBlob.type.includes("wav") ? "wav" : "webm";
+      // Studio needs the whole backing track first thing; start pulling it now, alongside the
+      // upload, instead of after Studio opens.
+      if (selectedTrack?.videoUrl) prefetchMedia(selectedTrack.videoUrl);
       // rawBlob is WAV whenever an audio-only take went through a rewind/cut checkpoint (see
       // audio-splice.ts), a video file for a camera take, and plain WebM otherwise — name it to
-      // match what it actually is.
+      // match what it actually is. A camera take's video track rides along; Studio and
+      // decodeAudioData read just its audio.
       const rawExt = rawBlob.type.includes("wav")
         ? "wav"
         : rawBlob.type.includes("mp4")
           ? "mp4"
           : "webm";
-      const [mixed, raw] = await Promise.all([
-        smartUploadMedia(mixedBlob, `recording-${Date.now()}.${ext}`),
-        smartUploadMedia(rawBlob, `recording-raw-${Date.now()}.${rawExt}`),
-      ]);
+      const raw = await smartUploadMedia(rawBlob, `recording-raw-${Date.now()}.${rawExt}`);
+      // Studio opens on this same take — hand it the bytes so it doesn't download them again.
+      rememberMedia(raw.url, rawBlob);
       return createDraft({
         data: {
-          audioUrl: mixed.url,
+          audioUrl: raw.url,
           rawVocalUrl: raw.url,
           videoUrl: cameraEnabled ? raw.url : undefined,
           backingTrackUrl: selectedTrack?.videoUrl,
@@ -1583,6 +1553,11 @@ function RecordPage() {
     setCutConfirm(null);
   };
 
+  const keepAfterSegmentStart = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    const v = e.currentTarget;
+    if (v.currentTime < segmentStart - 0.25) v.currentTime = segmentStart;
+  };
+
   const backToTrackPicker = () => {
     discardTake();
     dismissSaveError();
@@ -1614,6 +1589,8 @@ function RecordPage() {
       {!selectedTrack && !pendingTrack && <TopBar />}
       {pendingTrack ? (
         <KaraokeSegmentPicker
+          // Its trim window and intro skip are per track — a different track starts fresh.
+          key={pendingTrack.id}
           track={pendingTrack}
           onBack={() => setPendingTrack(null)}
           onConfirm={(startSeconds, endSeconds) => {
@@ -1643,11 +1620,17 @@ function RecordPage() {
               it can never drift out of sync) instead of leaving it flat black. */}
           <BlurredVideoBackdrop videoRef={videoRef} />
           <video
+            key={selectedTrack.id}
             ref={videoRef}
             src={selectedTrack.videoUrl}
             className="absolute inset-0 h-full w-full object-contain"
             playsInline
+            preload="auto"
             muted={false}
+            // Nothing before the chosen start (the channel's ad intro) ever plays: a seek made
+            // before the video had loaded can be dropped, so it's made again as soon as it can be.
+            onLoadedMetadata={keepAfterSegmentStart}
+            onPlaying={keepAfterSegmentStart}
           />
 
           <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-3 bg-gradient-to-b from-black/70 via-black/25 to-transparent px-3 pb-10 pt-4">
@@ -2481,6 +2464,9 @@ function KaraokeSegmentPicker({
       if (v.currentTime < introSkip) v.currentTime = introSkip;
     };
     v.addEventListener("loadedmetadata", onLoaded);
+    // A video already in the browser's cache (a track opened before) can have its metadata
+    // before this effect runs — the event has come and gone, so read it now.
+    if (v.readyState >= HTMLMediaElement.HAVE_METADATA) onLoaded();
     return () => v.removeEventListener("loadedmetadata", onLoaded);
   }, [introSkip]);
 
@@ -2491,18 +2477,28 @@ function KaraokeSegmentPicker({
   // trimmed range is something the user hears change, not just a number on a bar.
   useEffect(() => {
     const v = videoRef.current;
-    if (!v || !playing || duration <= 0) return;
-    if (v.currentTime < windowStart || v.currentTime >= windowEnd) v.currentTime = windowStart;
+    if (!v || !playing) return;
+    // Before the metadata is in, windowEnd may still be 0 — play from the start of the window
+    // and leave the end check until the real duration is known.
+    const end = windowEnd > windowStart ? windowEnd : Infinity;
+    if (v.currentTime < windowStart || v.currentTime >= end) v.currentTime = windowStart;
     v.play().catch(() => {});
     const onTime = () => {
-      if (v.currentTime >= windowEnd - 0.05) {
+      // Never the channel's ad: whatever moved playback before the window (a seek that landed
+      // before the metadata did), it goes back to the window's start.
+      if (v.currentTime < windowStart - 0.25) v.currentTime = windowStart;
+      else if (v.currentTime >= end - 0.05) {
         v.currentTime = windowStart;
         v.play().catch(() => {});
       }
     };
     v.addEventListener("timeupdate", onTime);
-    return () => v.removeEventListener("timeupdate", onTime);
-  }, [playing, windowStart, windowEnd, duration]);
+    v.addEventListener("playing", onTime);
+    return () => {
+      v.removeEventListener("timeupdate", onTime);
+      v.removeEventListener("playing", onTime);
+    };
+  }, [playing, windowStart, windowEnd]);
 
   useEffect(() => {
     if (!playing) videoRef.current?.pause();
@@ -2539,6 +2535,7 @@ function KaraokeSegmentPicker({
             src={track.videoUrl}
             className="h-full w-full object-contain"
             playsInline
+            preload="auto"
             muted={false}
           />
           <button

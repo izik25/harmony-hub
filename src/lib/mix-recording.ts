@@ -2,8 +2,8 @@ import { audioBufferToWavBlob } from "./wav-encoder";
 import { shiftPitchSemitones } from "./pitch-correct";
 import { estimateBleedDelaySeconds } from "./bleed-align";
 import { reduceNoiseOffThread } from "./noise-reduction";
+import { fetchMedia } from "./media-cache";
 
-const FETCH_TIMEOUT_MS = 10_000;
 const RENDER_TIMEOUT_MS = 20_000;
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -268,9 +268,9 @@ async function bandLimitVocal(buffer: AudioBuffer): Promise<AudioBuffer> {
  * Everything renders offline (OfflineAudioContext) from decoded buffers rather than mixing live
  * streams in real time — live mixing of independently-clocked sources (mic + a playing <video>) is
  * exactly what produces clicks at buffer boundaries; offline it's deterministic and glitch-free.
- * The backing-track fetch and the render are both time-boxed so a stall can't leave the caller
- * waiting forever (Save staying disabled indefinitely looks, to the user, like "it won't let me
- * save").
+ * A backing-track download that stalls and a render that runs too long both give up rather than
+ * leave the caller waiting forever (Save staying disabled indefinitely looks, to the user, like
+ * "it won't let me save").
  */
 export async function prepareStems(
   micBlob: Blob,
@@ -297,12 +297,11 @@ export async function prepareStems(
     }
     if (backingTrackUrl) {
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-        const res = await fetch(backingTrackUrl, { signal: controller.signal }).finally(() =>
-          clearTimeout(timer),
-        );
-        backingBuffer = await decodeCtx.decodeAudioData(await res.arrayBuffer());
+        // Usually already downloaded, or on its way, since the take was finished (media-cache.ts).
+        // Only a download that stalls fails — a whole video on a phone connection can take far
+        // longer than a fixed limit, and cutting it off left Studio with no playback at all.
+        const blob = await fetchMedia(backingTrackUrl);
+        backingBuffer = await decodeCtx.decodeAudioData(await blob.arrayBuffer());
         if (backingBuffer && backingPitchSemitones !== 0) {
           shiftPitchSemitones(backingBuffer, backingPitchSemitones);
         }

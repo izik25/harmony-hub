@@ -29,6 +29,7 @@ import { ScrollSafeRange } from "@/components/ScrollSafeRange";
 import { getDraft, updateDraftAudio } from "@/functions/posts";
 import { getVocalCleanupStatus, startVocalCleanup } from "@/functions/vocal-cleanup";
 import { smartUploadMedia } from "@/lib/blob-upload";
+import { fetchMedia } from "@/lib/media-cache";
 import {
   prepareStems,
   analyzeSignal,
@@ -511,8 +512,9 @@ function StudioPage() {
     }
     (async () => {
       const [raw, clean] = await Promise.all([
-        fetch(draft.rawVocalUrl!).then((r) => r.blob()),
-        activeCleanVocalUrl ? fetch(activeCleanVocalUrl).then((r) => r.blob()) : undefined,
+        // Straight from memory when Studio was opened right after recording (media-cache.ts).
+        fetchMedia(draft.rawVocalUrl!),
+        activeCleanVocalUrl ? fetchMedia(activeCleanVocalUrl) : undefined,
       ]);
       const { vocal, backing } = await prepareStems(
         raw,

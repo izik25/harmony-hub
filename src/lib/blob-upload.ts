@@ -1,5 +1,6 @@
 import { upload } from "@vercel/blob/client";
 import { uploadMedia } from "@/functions/uploads";
+import { fastStartMp4 } from "@/lib/mp4-faststart";
 
 const MAX_FALLBACK_ATTEMPTS = 3;
 
@@ -43,9 +44,12 @@ async function uploadViaServerFn(file: File | Blob, filename: string): Promise<{
  * responds with an error and this catches it, no branching needed at call sites.
  */
 export async function smartUploadMedia(
-  file: File | Blob,
+  input: File | Blob,
   filename: string,
 ): Promise<{ url: string }> {
+  // Every MP4 goes up in fast-start layout: MediaRecorder's fragmented MP4 took the feed ~13s+ to
+  // start playing from Blob storage, against under a second laid out normally (mp4-faststart.ts).
+  const file = await fastStartMp4(input);
   try {
     const blob = await upload(filename, file, {
       access: "public",
