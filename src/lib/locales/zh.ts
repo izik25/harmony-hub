@@ -299,6 +299,8 @@ export const zh = {
     modeMinor: "小调",
     reportGate: "去除了乐句之间的背景噪音",
     reportKey: "检测到的调：{{key}}",
+    reportKeySong: "歌曲的调：{{key}}——已随伴奏保存，每个音都按这首歌自己的音阶校准",
+    reportKeyShifted: "歌曲的调：{{key}}——你比伴奏的调偏了 {{shift}} 个半音，音阶也随你移动",
     reportTuning: "这首伴奏的调音偏离标准音高 {{cents}} 音分——你的音符会以伴奏本身为准调音",
     reportPitchFixed:
       "音准：{{notes}} 个音中有 {{off}} 个跑调——平均 {{before}} → {{after}} 音分（每个音都校到正确音高，跑偏已拉回，颤音收紧但保留——精致的流行修音）",

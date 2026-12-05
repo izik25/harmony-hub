@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db/client";
-import { posts, users, likes, follows, comments } from "@/db/schema";
+import { posts, users, likes, follows, comments, karaokeTracks } from "@/db/schema";
 import { requireUserId } from "./auth";
 import { insertNotification } from "./notifications";
 import { rankFeed, recordAuthorSignal, recordPostSignal } from "./recommendations";
@@ -258,12 +258,15 @@ export const getDraft = createServerFn({ method: "GET" })
   .validator((input: unknown) => input as { id: string })
   .handler(async ({ data }) => {
     const userId = await requireUserId();
-    const [draft] = await db
-      .select()
+    const [row] = await db
+      .select({ draft: posts, trackScale: karaokeTracks.musicScale })
       .from(posts)
+      .leftJoin(karaokeTracks, eq(karaokeTracks.id, posts.karaokeTrackId))
       .where(and(eq(posts.id, data.id), eq(posts.userId, userId)));
-    if (!draft) throw new Error("draftNotFound");
-    return draft;
+    if (!row) throw new Error("draftNotFound");
+    // The notes of the playback it was sung over (song-scale.ts) — what Studio's pitch correction
+    // aims at. Null for original songs and tracks not measured yet.
+    return { ...row.draft, trackScale: row.trackScale ?? null };
   });
 
 export const updateDraftAudio = createServerFn({ method: "POST" })

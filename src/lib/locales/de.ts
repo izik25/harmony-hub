@@ -307,6 +307,8 @@ export const de = {
     modeMinor: "Moll",
     reportGate: "Hintergrundrauschen zwischen den Phrasen entfernt",
     reportKey: "Erkannte Tonart: {{key}}",
+    reportKeySong: "Tonart des Songs: {{key}} – mit dem Playback gespeichert, jeder Ton wird auf die Tonleiter des Songs gestimmt",
+    reportKeyShifted: "Tonart des Songs: {{key}} – du hast {{shift}} Halbtöne von der Tonart des Playbacks gesungen, die Tonleiter wurde mitverschoben",
     reportTuning:
       "Der Track ist {{cents}} Cent von der Standardstimmung entfernt gestimmt – deine Töne werden auf den Track selbst gestimmt",
     reportPitchFixed:

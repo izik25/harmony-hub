@@ -35,7 +35,11 @@ import {
   applyNoiseGate,
   noiseGateThresholdFor,
 } from "@/lib/mix-recording";
-import { analyzePitchOffThread, applyPitchCorrectionOffThread } from "@/lib/pitch-correct";
+import {
+  analyzePitchOffThread,
+  applyPitchCorrectionOffThread,
+  type ScaleMap,
+} from "@/lib/pitch-correct";
 import { analyzeSong, measureLoudness, NOTE_NAMES } from "@/lib/song-analysis";
 import { applyVocalPrep } from "@/lib/vocal-prep";
 import {
@@ -147,6 +151,30 @@ export const Route = createFileRoute("/studio")({
 
 type DraftDTO = Awaited<ReturnType<typeof getDraft>>;
 
+/** Under this many cents a playback's tuning is left at A440: nobody hears the difference, and it
+ * keeps a marginal measurement from moving anything. */
+const MIN_TUNING_CENTS = 3;
+
+/**
+ * The notes of the playback this take was sung over (stored per karaoke track, song-scale.ts),
+ * moved onto the take's own timeline: take second 0 was sung against the playback at the point
+ * the take started in it, heard late by the record latency. Undefined for an original song, an
+ * upload, or a track not measured yet — tuned to the nearest semitone then.
+ */
+function takeScaleMap(draft: DraftDTO | undefined): ScaleMap | undefined {
+  const song = draft?.trackScale;
+  if (!song) return undefined;
+  const lead = draft.backingStartOffsetSeconds - draft.recordLatencyMs / 1000;
+  return song.sections.map(([start, scale]) => ({ start: start - lead, scale }));
+}
+
+/** The playback's own A4 as stored with its notes — 440 when not stored or within
+ * MIN_TUNING_CENTS. */
+function storedReferenceA4(draft: DraftDTO | undefined): number {
+  const cents = draft?.trackScale?.tuningCents ?? 0;
+  return Math.abs(cents) >= MIN_TUNING_CENTS ? 440 * 2 ** (cents / 1200) : 440;
+}
+
 /** What the chain plays: separate vocal/backing stems when the draft has its raw take, or just the
  * already-mixed audioUrl (uploaded files, drafts from before stems existed) as the "vocal". */
 type Sources = {
@@ -215,9 +243,11 @@ function StudioPage() {
   // in — like the gate, re-applied after every rebuild from the original, after pitch correction
   // (it rides the level of what's actually heard).
   const prepAppliedRef = useRef(false);
-  // The backing track's own A4 (from analyzeSong's tuningCents) — notes are tuned to the music,
-  // not to a standard the music may not be at.
+  // The backing track's own A4 (stored with the playback's notes, or analyzeSong's tuningCents) —
+  // notes are tuned to the music, not to a standard the music may not be at.
   const referenceA4Ref = useRef(440);
+  // The playback's notes on this take's timeline (takeScaleMap) — what every tuning pass aims at.
+  const scaleMapRef = useRef<ScaleMap | undefined>(undefined);
   const [fixSectionOpen, setFixSectionOpen] = useState(false);
   // Whether the "replace video with a cover image" picker is expanded — see replaceCoverMutation.
   const [replacingCover, setReplacingCover] = useState(false);
@@ -300,7 +330,7 @@ function StudioPage() {
       pitchPendingRef.current = applyPitchCorrectionOffThread(
         buffer,
         clamped,
-        undefined,
+        scaleMapRef.current,
         referenceA4Ref.current,
         current,
       ).then((used) => {
@@ -527,7 +557,8 @@ function StudioPage() {
     chainRef.current = chain;
     gateAppliedRef.current = false;
     prepAppliedRef.current = false;
-    referenceA4Ref.current = 440;
+    referenceA4Ref.current = storedReferenceA4(draft);
+    scaleMapRef.current = takeScaleMap(draft);
     masterRunRef.current++;
     setMasterStage("idle");
     setMasterReport([]);
@@ -799,24 +830,41 @@ function StudioPage() {
       });
       if (!(await step("tuning"))) return;
 
-      // Notes are tuned to the nearest semitone the singer meant, never pushed into the detected
-      // key's scale — the songs here are full of notes outside major/minor, and the scale moved
-      // 8-14% of them a semitone off what was sung (see targetNoteFreq). Hence no scale below.
-      if (song.key) {
-        const keyName = `${NOTE_NAMES[song.key.tonic]} ${t(song.key.mode === "major" ? "studio.modeMajor" : "studio.modeMinor")}`;
-        lines.push({ key: "studio.reportKey", values: { key: keyName } });
-      }
-      // Small offsets are left at A440: under 3 cents nobody hears the difference, and it keeps a
-      // marginal measurement from moving anything.
+      // Notes are aimed at the playback's own notes, stored with the track (takeScaleMap) — never a
+      // key guessed from this take: a major/minor guess moved 8-14% of notes on these songs a
+      // semitone off what was sung (see targetNoteFreq). Its tuning is stored too; the live
+      // measurement is only for tracks without one.
+      const scaleMap = scaleMapRef.current;
+      const stored = draft?.trackScale ?? null;
+      const measuredCents = stored ? stored.tuningCents : song.tuningCents;
       const tuning =
-        song.tuningCents != null && Math.abs(song.tuningCents) >= 3 ? song.tuningCents : 0;
+        measuredCents != null && Math.abs(measuredCents) >= MIN_TUNING_CENTS ? measuredCents : 0;
       const referenceA4 = 440 * 2 ** (tuning / 1200);
       referenceA4Ref.current = referenceA4;
+      const pitchBefore = await analyzePitchOffThread(buffer, scaleMap, referenceA4);
+      if (stale()) return;
+      const fit = pitchBefore.scaleFit;
+      const keyLabel = (tonic: number, mode: "major" | "minor") =>
+        `${NOTE_NAMES[((tonic % 12) + 12) % 12]} ${t(mode === "major" ? "studio.modeMajor" : "studio.modeMinor")}`;
+      if (stored && fit) {
+        const key = keyLabel(stored.tonic + fit.shift, stored.mode);
+        lines.push(
+          fit.shift === 0
+            ? { key: "studio.reportKeySong", values: { key } }
+            : {
+                key: "studio.reportKeyShifted",
+                values: { key, shift: `${fit.shift > 0 ? "+" : ""}${fit.shift}` },
+              },
+        );
+      } else if (song.key) {
+        lines.push({
+          key: "studio.reportKey",
+          values: { key: keyLabel(song.key.tonic, song.key.mode) },
+        });
+      }
       if (tuning !== 0) {
         lines.push({ key: "studio.reportTuning", values: { cents: Math.round(Math.abs(tuning)) } });
       }
-      const pitchBefore = await analyzePitchOffThread(buffer, undefined, referenceA4);
-      if (stale()) return;
       const strength = pitchStrengthFor(pitchBefore);
       let tunedAt = 0;
       let tunedRange = "";
@@ -824,7 +872,7 @@ function StudioPage() {
         const tuned = applyPitchCorrectionOffThread(
           buffer,
           strength,
-          undefined,
+          scaleMap,
           referenceA4,
           () => !stale(),
         );
@@ -835,7 +883,7 @@ function StudioPage() {
         const low = Math.round(used.low * 100);
         const high = Math.round(used.high * 100);
         tunedRange = low === high ? `${low}%` : `${low}%-${high}%`;
-        const pitchAfter = await analyzePitchOffThread(buffer, undefined, referenceA4);
+        const pitchAfter = await analyzePitchOffThread(buffer, scaleMap, referenceA4);
         if (stale()) return;
         lines.push({
           key: "studio.reportPitchFixed",

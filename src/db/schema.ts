@@ -9,6 +9,7 @@ import {
   real,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+import type { SongScale } from "../lib/song-scale";
 
 export const users = pgTable("users", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -435,6 +436,10 @@ export const karaokeTracks = pgTable("karaoke_tracks", {
   // already recorded over the track keep their backingStartOffsetSeconds alignment. Whole
   // seconds because backingStartOffsetSeconds is stored as an integer.
   introSkipSeconds: integer("intro_skip_seconds").notNull().default(0),
+  // The notes the playback is built on, section by section, and its tuning (song-scale.ts) —
+  // measured once from the file (karaoke-scales.ts) so Studio's pitch correction always knows
+  // where to aim instead of guessing the key per take. Null for a track not measured yet.
+  musicScale: jsonb("music_scale").$type<SongScale>(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

@@ -309,6 +309,8 @@ export const fr = {
     modeMinor: "mineur",
     reportGate: "Bruit de fond supprimé entre les phrases",
     reportKey: "Tonalité détectée : {{key}}",
+    reportKeySong: "Tonalité du morceau : {{key}} — enregistrée avec la piste, chaque note est accordée sur la gamme du morceau",
+    reportKeyShifted: "Tonalité du morceau : {{key}} — tu as chanté à {{shift}} demi-tons de la tonalité de la piste, la gamme a suivi",
     reportTuning:
       "Le morceau est accordé à {{cents}} cents du diapason standard — tes notes sont accordées sur le morceau lui-même",
     reportPitchFixed:

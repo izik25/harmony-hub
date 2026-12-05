@@ -72,14 +72,14 @@ export type SongAnalysis = {
 
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
-function hann(size: number): Float32Array {
+export function hann(size: number): Float32Array {
   const w = new Float32Array(size);
   for (let i = 0; i < size; i++) w[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (size - 1)));
   return w;
 }
 
 /** In-place iterative radix-2 FFT. `re`/`im` length must be a power of two. */
-function fft(re: Float64Array, im: Float64Array) {
+export function fft(re: Float64Array, im: Float64Array) {
   const n = re.length;
   for (let i = 1, j = 0; i < n; i++) {
     let bit = n >> 1;

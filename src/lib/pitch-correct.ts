@@ -53,11 +53,12 @@ function lowpass(data: Float32Array, sampleRate: number, hz: number): Float32Arr
  * a missed note — unless it's already sung within 30 cents of that out-of-key semitone, which is a
  * deliberate chromatic/blue note sung in tune and is left where the singer put it.
  *
- * Studio doesn't pass a scale (since 2026-12-03): the songs sung here (Mizrahi, Israeli pop) are
- * full of notes outside a major/minor scale — on the owner's takes a quarter of the notes sat
- * outside even the best-fitting one — so the scale sent 8-14% of notes a semitone away from what
- * was sung, which the owner heard as tuning that adds wrong notes and jumps. Chromatic targets
- * plus the held-back correction of ambiguous notes (see retargetForSinger) leave those alone.
+ * The scale is the playback's own notes at that point in the song (ScaleMap, measured once per
+ * karaoke track by song-scale.ts), never a major/minor template guessed from the take: the songs
+ * sung here (Mizrahi, Israeli pop) are full of notes outside major/minor — on the owner's takes a
+ * quarter of the notes sat outside even the best-fitting one — and the template sent 8-14% of
+ * notes a semitone away from what was sung (2026-12-03). Without a map (an original song, or a map
+ * that doesn't fit the take, see fitScale) it's the nearest semitone.
  */
 export function targetNoteFreq(freq: number, scale?: readonly number[], referenceA4 = 440): number {
   const semitones = 12 * Math.log2(freq / referenceA4);
@@ -257,6 +258,110 @@ function trackPitch(data: Float32Array, sampleRate: number): PitchTrack {
 }
 
 const toSemis = (hz: number, referenceA4: number) => 12 * Math.log2(hz / referenceA4);
+/** Semitones from A4 → pitch class, C = 0. */
+const pitchClassOf = (semis: number) => (((Math.round(semis) + 9) % 12) + 12) % 12;
+
+/**
+ * The notes the playback is built on over the take — measured once per karaoke track
+ * (song-scale.ts) and moved onto the take's own timeline by the caller. Each entry's pitch classes
+ * (C = 0) hold from `start`, seconds into the take, until the next entry's.
+ */
+export type ScaleMap = readonly { start: number; scale: readonly number[] }[];
+/** The pitch classes a frame is tuned within; undefined means the nearest semitone. */
+type ScaleAt = (frame: number) => readonly number[] | undefined;
+const NO_SCALE: ScaleAt = () => undefined;
+/** Around a section change both sections' notes count: the take only lines up with the playback
+ * to within a few hundred ms (its record latency), and a note sung across the change belongs to
+ * either side. */
+const SCALE_BOUNDARY_SEC = 0.75;
+/** Notes this close to a semitone (after the singer's steady offset) were sung on purpose — what
+ * checks whether the playback's notes fit this take. Semitones. */
+const SCALE_FIT_SURE = 0.25;
+/** Share of that confidently sung singing allowed outside the playback's notes. More, and the map
+ * doesn't describe what was sung: the key was changed while recording (tried again shifted, see
+ * fitScale), or the take doesn't line up with the track; then no scale is used at all. */
+const SCALE_FIT_MAX_MISS = 0.06;
+/** A shifted scale is only tried when this much of the singing misses the track's own key. */
+const SCALE_SHIFT_MIN_MISS = 0.2;
+/** Under this much confidently sung singing, seconds, there's too little to check the fit on. */
+const SCALE_FIT_MIN_SEC = 3;
+
+/** How the playback's notes were applied to a take: `shift` semitones (non-zero when the key was
+ * changed while recording) and the share of confidently sung singing outside them. null when no
+ * map was given, or it didn't fit and the take was tuned to the nearest semitone instead. */
+export type ScaleFit = { shift: number; miss: number } | null;
+
+/** Per-frame pitch classes from a ScaleMap, shifted by `shift` semitones, both sides of a section
+ * change counted near it (SCALE_BOUNDARY_SEC). */
+function scaleResolver(
+  map: ScaleMap,
+  track: PitchTrack,
+  sampleRate: number,
+  shift: number,
+): ScaleAt {
+  const n = track.f0.length;
+  const perFrame: (readonly number[])[] = new Array(n);
+  const shared = new Map<string, number[]>();
+  for (let i = 0; i < n; i++) {
+    const t = (i * track.hop + track.frameSize / 2) / sampleRate;
+    const set = new Set<number>();
+    for (let k = 0; k < map.length; k++) {
+      const start = k === 0 ? -Infinity : map[k].start;
+      const end = k + 1 < map.length ? map[k + 1].start : Infinity;
+      if (end < t - SCALE_BOUNDARY_SEC || start > t + SCALE_BOUNDARY_SEC) continue;
+      for (const pc of map[k].scale) set.add((((pc + shift) % 12) + 12) % 12);
+    }
+    const scale = [...set].sort((a, b) => a - b);
+    const key = scale.join();
+    perFrame[i] = shared.get(key) ?? (shared.set(key, scale), scale);
+  }
+  return (frame) => perFrame[Math.min(n - 1, Math.max(0, frame))];
+}
+
+/**
+ * Checks the playback's notes against what was actually sung before trusting them: a note sung
+ * squarely on a semitone (SCALE_FIT_SURE) that the map doesn't have is a miss. Within
+ * SCALE_FIT_MAX_MISS, the map is used as is. Otherwise the take was most likely sung in another
+ * key (the record page's live key change isn't stored with the take), so every other shift is
+ * tried and the best one used if it fits. If none does, no scale — the nearest semitone, as
+ * before the playbacks had their notes stored.
+ */
+function fitScale(
+  map: ScaleMap | undefined,
+  track: PitchTrack,
+  notes: Note[],
+  bias: number,
+  sampleRate: number,
+): { scaleAt: ScaleAt; fit: ScaleFit } {
+  if (!map || map.length === 0) return { scaleAt: NO_SCALE, fit: null };
+  const base = scaleResolver(map, track, sampleRate, 0);
+  const misses = new Float64Array(12);
+  let sure = 0;
+  for (const note of notes) {
+    const meant = note.centerSemis - bias;
+    if (Math.abs(meant - Math.round(meant)) > SCALE_FIT_SURE) continue;
+    const length = note.end - note.start;
+    const pc = pitchClassOf(meant);
+    const scale = base((note.start + note.end) >> 1) ?? [];
+    sure += length;
+    for (let shift = 0; shift < 12; shift++) {
+      if (!scale.includes((pc - shift + 12) % 12)) misses[shift] += length;
+    }
+  }
+  if ((sure * track.hop) / sampleRate < SCALE_FIT_MIN_SEC) return { scaleAt: NO_SCALE, fit: null };
+  let shift = 0;
+  if (misses[0] / sure > SCALE_FIT_MAX_MISS) {
+    // Only a clear key change counts: a take in the track's key that just misses a little too
+    // often must not be aimed at a shifted scale that happens to fit a few notes better.
+    if (misses[0] / sure < SCALE_SHIFT_MIN_MISS) return { scaleAt: NO_SCALE, fit: null };
+    for (let s = 1; s < 12; s++) if (misses[s] < misses[shift]) shift = s;
+    if (misses[shift] / sure > SCALE_FIT_MAX_MISS) return { scaleAt: NO_SCALE, fit: null };
+  }
+  return {
+    scaleAt: shift === 0 ? base : scaleResolver(map, track, sampleRate, shift),
+    fit: { shift: shift > 6 ? shift - 12 : shift, miss: misses[shift] / sure },
+  };
+}
 
 type Note = {
   /** Frame range [start, end). */
@@ -310,9 +415,9 @@ function boxSmooth(values: ArrayLike<number>, radius: number): Float64Array {
 function segmentNotes(
   track: PitchTrack,
   sampleRate: number,
-  scale: readonly number[] | undefined,
+  scaleMap: ScaleMap | undefined,
   referenceA4: number,
-): { notes: Note[]; bias: number } {
+): { notes: Note[]; bias: number; scaleAt: ScaleAt; fit: ScaleFit } {
   const frameSec = track.hop / sampleRate;
   const jitterRadius = Math.max(1, Math.round(JITTER_RADIUS_SEC / frameSec));
   const minFrames = Math.ceil(MIN_NOTE_SEC / frameSec);
@@ -359,8 +464,10 @@ function segmentNotes(
     }
     a = b;
   }
-  const bias = retargetForSinger(notes, scale, referenceA4);
-  return { notes, bias };
+  const bias = singerOffset(notes);
+  const { scaleAt, fit } = fitScale(scaleMap, track, notes, bias, sampleRate);
+  retargetForSinger(notes, bias, scaleAt, referenceA4);
+  return { notes, bias, scaleAt, fit };
 }
 
 /** Agreement (0-1, the circular mean's length) the singer's note offsets need before their mean
@@ -384,26 +491,11 @@ const AMBIGUOUS_FROM = 0.32;
  * What's left after the offset (`residual`) still says how sure that choice is: a note sitting
  * near halfway on the singer's own grid could have been meant either way, and correcting it the
  * wrong way is the worst thing tuning can do, so that part of its correction is mostly held back
- * (see `confidence`). Returns the offset, semitones.
+ * (see `confidence`). The offset comes from singerOffset.
  */
-function retargetForSinger(
-  notes: Note[],
-  scale: readonly number[] | undefined,
-  referenceA4: number,
-): number {
-  let sin = 0;
-  let cos = 0;
-  let weight = 0;
+function retargetForSinger(notes: Note[], bias: number, scaleAt: ScaleAt, referenceA4: number) {
   for (const note of notes) {
-    const offset = note.centerSemis - Math.round(note.centerSemis);
-    const w = note.end - note.start;
-    sin += w * Math.sin(2 * Math.PI * offset);
-    cos += w * Math.cos(2 * Math.PI * offset);
-    weight += w;
-  }
-  const agreement = weight > 0 ? Math.hypot(sin, cos) / weight : 0;
-  const bias = agreement >= BIAS_MIN_AGREEMENT ? Math.atan2(sin, cos) / (2 * Math.PI) : 0;
-  for (const note of notes) {
+    const scale = scaleAt((note.start + note.end) >> 1);
     const meant = note.centerSemis - bias;
     const intended = toSemis(
       targetNoteFreq(referenceA4 * 2 ** (meant / 12), scale, referenceA4),
@@ -415,13 +507,29 @@ function retargetForSinger(
     // known, a note near halfway between an in-key note and an out-of-key one was going for the
     // in-key one, so it's tuned in full rather than left audibly off.
     const rival = Math.round(intended + Math.sign(note.residual));
-    const rivalInKey = !scale || scale.includes((((rival + 9) % 12) + 12) % 12);
+    const rivalInKey = !scale || scale.includes(pitchClassOf(rival));
     note.confidence =
       rivalInKey || Math.abs(note.residual) > 0.5
         ? 1 - 0.7 * smoothstep(AMBIGUOUS_FROM, 0.48, Math.abs(note.residual))
         : 1;
   }
-  return bias;
+}
+
+/** The take's steady offset from the grid, semitones (see retargetForSinger): the circular mean of
+ * every note's distance from its nearest semitone, length-weighted — 0 when they don't agree. */
+function singerOffset(notes: Note[]): number {
+  let sin = 0;
+  let cos = 0;
+  let weight = 0;
+  for (const note of notes) {
+    const offset = note.centerSemis - Math.round(note.centerSemis);
+    const w = note.end - note.start;
+    sin += w * Math.sin(2 * Math.PI * offset);
+    cos += w * Math.cos(2 * Math.PI * offset);
+    weight += w;
+  }
+  const agreement = weight > 0 ? Math.hypot(sin, cos) / weight : 0;
+  return agreement >= BIAS_MIN_AGREEMENT ? Math.atan2(sin, cos) / (2 * Math.PI) : 0;
 }
 
 export type PitchProfile = {
@@ -444,29 +552,34 @@ export type PitchProfile = {
   /** The low end of the sung range (10th percentile of voiced pitch), Hz — null with too little
    * sustained singing to tell. Anything filtered out below this would be the voice itself. */
   lowHz: number | null;
+  /** How the playback's notes were applied (see fitScale) — null when the take is tuned to the
+   * nearest semitone. */
+  scaleFit: ScaleFit;
 };
 
 /** Detection only — what applyPitchCorrection would work with, without changing anything. */
 export function analyzePitch(
   buffer: AudioBuffer,
-  scale?: readonly number[],
+  scaleMap?: ScaleMap,
   referenceA4 = 440,
 ): PitchProfile {
-  return analyzePitchData(buffer.getChannelData(0), buffer.sampleRate, scale, referenceA4);
+  return analyzePitchData(buffer.getChannelData(0), buffer.sampleRate, scaleMap, referenceA4);
 }
 
 /** analyzePitch on one raw channel — the form a worker can run (no AudioBuffer there). */
 export function analyzePitchData(
   data: Float32Array,
   sampleRate: number,
-  scale?: readonly number[],
+  scaleMap?: ScaleMap,
   referenceA4 = 440,
 ): PitchProfile {
   const track = trackPitch(data, sampleRate);
-  const { notes, bias } = segmentNotes(track, sampleRate, scale, referenceA4);
-  const voicedHz = track.f0.filter((f): f is number => f != null).sort((a, b) => a - b);
+  const { notes, bias, scaleAt, fit } = segmentNotes(track, sampleRate, scaleMap, referenceA4);
   let offFrames = 0;
-  for (const f of voicedHz) if (offNote(f, bias, scale, referenceA4)) offFrames++;
+  track.f0.forEach((f, i) => {
+    if (f != null && offNote(f, bias, scaleAt(i), referenceA4)) offFrames++;
+  });
+  const voicedHz = track.f0.filter((f): f is number => f != null).sort((a, b) => a - b);
   let weighted = 0;
   let frames = 0;
   let offNotes = 0;
@@ -483,6 +596,7 @@ export function analyzePitchData(
     offNotes,
     offRatio: voicedHz.length > 0 ? offFrames / voicedHz.length : 0,
     lowHz: voicedHz.length >= 40 ? voicedHz[Math.floor(voicedHz.length * 0.1)] : null,
+    scaleFit: fit,
   };
 }
 
@@ -551,7 +665,7 @@ function autoStrengthCurve(
   notes: Note[],
   bias: number,
   sampleRate: number,
-  scale: readonly number[] | undefined,
+  scaleAt: ScaleAt,
   referenceA4: number,
 ): Float32Array {
   const n = track.f0.length;
@@ -569,7 +683,7 @@ function autoStrengthCurve(
       const f0 = track.f0[i];
       if (f0 == null) continue;
       voiced++;
-      if (offNote(f0, bias, scale, referenceA4)) off++;
+      if (offNote(f0, bias, scaleAt(i), referenceA4)) off++;
     }
     const need = voiced > 0 ? off / voiced : 0;
     spans.push({
@@ -633,7 +747,7 @@ function shiftTrack(
    * autoStrengthCurve). */
   strengthAt: Float32Array,
   sampleRate: number,
-  scale: readonly number[] | undefined,
+  scaleAt: ScaleAt,
   referenceA4: number,
   bias: number,
 ) {
@@ -751,7 +865,7 @@ function shiftTrack(
       }
       const s = toSemis(f0, referenceA4);
       const candidate = Number.isNaN(noteTarget[i])
-        ? toSemis(targetNoteFreq(f0 * 2 ** (-bias / 12), scale, referenceA4), referenceA4)
+        ? toSemis(targetNoteFreq(f0 * 2 ** (-bias / 12), scaleAt(i), referenceA4), referenceA4)
         : noteTarget[i];
       if (
         held == null ||
@@ -1037,13 +1151,13 @@ function pitchMarks(data: Float32Array, sampleRate: number, track: PitchTrack) {
 export function applyPitchCorrection(
   buffer: AudioBuffer,
   strength: PitchStrength,
-  scale?: readonly number[],
+  scaleMap?: ScaleMap,
   referenceA4 = 440,
 ): TunedStrength {
   const channels = Array.from({ length: buffer.numberOfChannels }, (_, ch) =>
     buffer.getChannelData(ch),
   );
-  return correctPitchChannels(channels, buffer.sampleRate, strength, scale, referenceA4);
+  return correctPitchChannels(channels, buffer.sampleRate, strength, scaleMap, referenceA4);
 }
 
 /** applyPitchCorrection on raw channels, in place — the form a worker can run. Returns the
@@ -1052,18 +1166,18 @@ export function correctPitchChannels(
   channels: Float32Array[],
   sampleRate: number,
   strength: PitchStrength,
-  scale?: readonly number[],
+  scaleMap?: ScaleMap,
   referenceA4 = 440,
 ): TunedStrength {
   const fixed = strength === "auto" ? null : Math.min(1, Math.max(0, strength));
   if (fixed === 0 || channels.length === 0) return UNTOUCHED;
   const data = channels[0];
   const track = trackPitch(data, sampleRate);
-  const { notes, bias } = segmentNotes(track, sampleRate, scale, referenceA4);
+  const { notes, bias, scaleAt } = segmentNotes(track, sampleRate, scaleMap, referenceA4);
   if (notes.length === 0) return UNTOUCHED;
   const strengthAt =
     fixed == null
-      ? autoStrengthCurve(track, notes, bias, sampleRate, scale, referenceA4)
+      ? autoStrengthCurve(track, notes, bias, sampleRate, scaleAt, referenceA4)
       : new Float32Array(track.f0.length).fill(fixed);
   let sum = 0;
   let frames = 0;
@@ -1082,7 +1196,7 @@ export function correctPitchChannels(
     notes,
     strengthAt,
     sampleRate,
-    scale,
+    scaleAt,
     referenceA4,
     bias,
   );
@@ -1154,13 +1268,19 @@ export function shiftPitchSemitones(buffer: AudioBuffer, semitones: number): voi
 // shader wants — so the win is a worker: same code, same result, the page stays responsive.
 
 type PitchJob =
-  | { op: "analyze"; data: Float32Array; sampleRate: number; scale?: number[]; referenceA4: number }
+  | {
+      op: "analyze";
+      data: Float32Array;
+      sampleRate: number;
+      scaleMap?: ScaleMap;
+      referenceA4: number;
+    }
   | {
       op: "correct";
       channels: Float32Array[];
       sampleRate: number;
       strength: PitchStrength;
-      scale?: number[];
+      scaleMap?: ScaleMap;
       referenceA4: number;
     };
 
@@ -1168,7 +1288,7 @@ type PitchJob =
 export function runPitchJob(job: PitchJob): { result: unknown; transfer: Transferable[] } {
   if (job.op === "analyze") {
     return {
-      result: analyzePitchData(job.data, job.sampleRate, job.scale, job.referenceA4),
+      result: analyzePitchData(job.data, job.sampleRate, job.scaleMap, job.referenceA4),
       transfer: [],
     };
   }
@@ -1176,7 +1296,7 @@ export function runPitchJob(job: PitchJob): { result: unknown; transfer: Transfe
     job.channels,
     job.sampleRate,
     job.strength,
-    job.scale,
+    job.scaleMap,
     job.referenceA4,
   );
   return { result: { channels: job.channels, used }, transfer: job.channels.map((c) => c.buffer) };
@@ -1205,7 +1325,7 @@ function runOffThread<T>(job: PitchJob, transfer: Transferable[], fallback: () =
 /** analyzePitch on a worker thread (a copy of channel 0 goes over; `buffer` isn't touched). */
 export function analyzePitchOffThread(
   buffer: AudioBuffer,
-  scale?: readonly number[],
+  scaleMap?: ScaleMap,
   referenceA4 = 440,
 ): Promise<PitchProfile> {
   const data = buffer.getChannelData(0).slice();
@@ -1214,11 +1334,11 @@ export function analyzePitchOffThread(
       op: "analyze",
       data,
       sampleRate: buffer.sampleRate,
-      scale: scale ? [...scale] : undefined,
+      scaleMap,
       referenceA4,
     },
     [data.buffer],
-    () => analyzePitch(buffer, scale, referenceA4),
+    () => analyzePitch(buffer, scaleMap, referenceA4),
   );
 }
 
@@ -1232,7 +1352,7 @@ export function analyzePitchOffThread(
 export async function applyPitchCorrectionOffThread(
   buffer: AudioBuffer,
   strength: PitchStrength,
-  scale?: readonly number[],
+  scaleMap?: ScaleMap,
   referenceA4 = 440,
   commit: () => boolean = () => true,
 ): Promise<TunedStrength | null> {
@@ -1251,7 +1371,7 @@ export async function applyPitchCorrectionOffThread(
       channels,
       sampleRate: buffer.sampleRate,
       strength,
-      scale: scale ? [...scale] : undefined,
+      scaleMap,
       referenceA4,
     },
     channels.map((c) => c.buffer),
@@ -1261,7 +1381,7 @@ export async function applyPitchCorrectionOffThread(
       );
       return {
         channels: local,
-        used: correctPitchChannels(local, buffer.sampleRate, strength, scale, referenceA4),
+        used: correctPitchChannels(local, buffer.sampleRate, strength, scaleMap, referenceA4),
       };
     },
   );

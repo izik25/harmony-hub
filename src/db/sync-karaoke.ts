@@ -1,15 +1,16 @@
 import "dotenv/config";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { mkdir, readdir, copyFile, unlink, access, readFile } from "node:fs/promises";
+import { mkdir, copyFile, unlink, access, readFile } from "node:fs/promises";
 import { eq, notInArray } from "drizzle-orm";
 import { put, head, del } from "@vercel/blob";
 import { db } from "./client";
 import { karaokeTracks } from "./schema";
-import { isKaraokeLanguage, languageFromScript } from "../lib/karaoke-language";
 import { introSkipFor } from "./karaoke-intro-skips";
+import { collectSources, KARAOKE_DIR, type KaraokeSource } from "./karaoke-sources";
+import { scaleFor } from "./karaoke-scales";
+import { measureFileScale } from "./measure-scale";
 
-const KARAOKE_DIR = path.join(process.cwd(), "public", "karaoke");
 const SERVED_DIR = path.join(KARAOKE_DIR, "files");
 // Vercel's static-file serving for public/ turned out unreliable for these videos — verified
 // with repeated checks, the exact same nested path flipped between 200 and a 307-to-/login
@@ -40,38 +41,6 @@ async function exists(p: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-// One .mp4 to sync. `file` is the bare filename (what the served name is hashed from, so moving a
-// file into a language folder keeps its URL and its row); `source` is where it actually sits.
-type KaraokeSource = { file: string; source: string; language: string };
-
-// public/karaoke/<lang>/*.mp4 is sung in <lang>. Files loose in public/karaoke/ predate the
-// folders: their language comes from the name's script (Hebrew letters → "he"), and Latin-script
-// names default to English. Other subfolders (files/, _duplicates/) are never read.
-async function collectSources(): Promise<Array<KaraokeSource>> {
-  const isMp4 = (name: string) => name.toLowerCase().endsWith(".mp4");
-  const sources: Array<KaraokeSource> = [];
-  for (const entry of await readdir(KARAOKE_DIR, { withFileTypes: true })) {
-    if (entry.isFile() && isMp4(entry.name)) {
-      sources.push({
-        file: entry.name,
-        source: path.join(KARAOKE_DIR, entry.name),
-        language: languageFromScript(entry.name) ?? "en",
-      });
-    } else if (entry.isDirectory() && isKaraokeLanguage(entry.name)) {
-      const dir = path.join(KARAOKE_DIR, entry.name);
-      for (const inner of await readdir(dir, { withFileTypes: true })) {
-        if (!inner.isFile() || !isMp4(inner.name)) continue;
-        sources.push({
-          file: inner.name,
-          source: path.join(dir, inner.name),
-          language: entry.name,
-        });
-      }
-    }
-  }
-  return sources;
 }
 
 async function ensureServed({ file, source }: KaraokeSource): Promise<string> {
@@ -138,12 +107,21 @@ async function main() {
       continue;
     }
     const { title, artist } = parseFilename(src.file);
+    // Normally already in karaoke-scales.ts (npm run karaoke:measure-scales); a file added without
+    // that step is measured right here, so no playback reaches Studio without its notes.
+    const musicScale = scaleFor(src.file) ?? (await measureFileScale(src.source));
+    if (!scaleFor(src.file)) {
+      console.log(
+        `  ${src.file}: measured its notes here — run karaoke:measure-scales to keep them`,
+      );
+    }
     await db.insert(karaokeTracks).values({
       title,
       artist,
       videoUrl,
       language: src.language,
       introSkipSeconds: introSkipFor(src.file),
+      musicScale,
     });
     added++;
     console.log(`+ added [${src.language}]: ${artist ? `${artist} — ` : ""}${title}`);

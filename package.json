@@ -16,7 +16,9 @@
     "db:seed-demo-audio": "tsx src/db/seed-demo-audio.ts",
     "db:seed-karaoke-artists": "tsx src/db/seed-karaoke-artists.ts",
     "db:sync-karaoke": "tsx src/db/sync-karaoke.ts",
-    "db:karaoke-intro-skips": "tsx src/db/apply-karaoke-intro-skips.ts"
+    "db:karaoke-intro-skips": "tsx src/db/apply-karaoke-intro-skips.ts",
+    "db:karaoke-scales": "tsx src/db/apply-karaoke-scales.ts",
+    "karaoke:measure-scales": "tsx src/db/measure-karaoke-scales.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",

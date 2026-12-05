@@ -309,6 +309,8 @@ export const it = {
     modeMinor: "minore",
     reportGate: "Rimosso il rumore di fondo tra le frasi",
     reportKey: "Tonalità rilevata: {{key}}",
+    reportKeySong: "Tonalità del brano: {{key}} — salvata con la base, ogni nota viene intonata sulla scala del brano",
+    reportKeyShifted: "Tonalità del brano: {{key}} — hai cantato a {{shift}} semitoni dalla tonalità della base e la scala si è spostata con te",
     reportTuning:
       "Il brano è accordato a {{cents}} cent dal diapason standard: le tue note vengono intonate sul brano stesso",
     reportPitchFixed:

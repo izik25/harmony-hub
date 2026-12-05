@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { and, asc, desc, eq, ilike, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, ilike, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { karaokeArtists, karaokeTracks, posts, users } from "@/db/schema";
 import { languageFromScript } from "@/lib/karaoke-language";
@@ -59,8 +59,11 @@ export const listKaraokeTracks = createServerFn({ method: "GET" })
         ? or(ilike(karaokeTracks.title, `%${q}%`), ilike(karaokeTracks.artist, `%${q}%`))
         : undefined,
     ].filter(Boolean);
+    // Every column but musicScale: the picker never needs a track's notes (Studio gets them with
+    // the draft), and they'd add a few KB per track to every list.
+    const { musicScale: _musicScale, ...columns } = getTableColumns(karaokeTracks);
     return db
-      .select()
+      .select(columns)
       .from(karaokeTracks)
       .where(conditions.length ? and(...conditions) : undefined)
       .orderBy(desc(karaokeTracks.createdAt));
