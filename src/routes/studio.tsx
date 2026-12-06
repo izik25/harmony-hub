@@ -934,7 +934,8 @@ function StudioPage() {
 
       // Measure instead of guessing: the processed voice rendered dry, then with the reverb (and,
       // separately, the echo) at a probe level — each difference is that send alone, so it can be
-      // set to land at its target under this voice.
+      // set to land at its target under this voice. The echo is measured unducked (see renderMix):
+      // its target is its level in the gaps, and it ducks under the singing on top of that.
       const dryRender = await renderMix(
         buffer,
         null,
@@ -949,6 +950,7 @@ function StudioPage() {
           null,
           { ...processed, ...NO_SENDS, vocalVolume: 100, ...probe },
           false,
+          { unducked: true },
         );
         const sendOnly = [0, 1].map((ch) => {
           const dry = dryRender.getChannelData(ch);

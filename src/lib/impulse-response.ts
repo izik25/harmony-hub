@@ -4,9 +4,11 @@
  * What makes it read as a plate rather than "filtered noise":
  *  - exponential decay to −60dB at the RT60 asked for (how real tails die away), not a curve that
  *    sags over the buffer's length;
- *  - frequency-dependent decay, three bands: lows ring ~10% longer than the mids and highs die in
- *    ~55% of the time — in any real plate or room the top end is absorbed first, and a tail that
- *    stays full-bandwidth to the end is what makes synthetic reverb sound papery and hissy;
+ *  - frequency-dependent decay, three bands: highs die in ~55% of the time, since in any real plate
+ *    or room the top end is absorbed first, and a tail that stays full-bandwidth to the end is
+ *    what makes synthetic reverb sound papery and hissy. Lows die in 60% of it too: a vocal plate
+ *    is damped at the bottom. The lows here once rang 10% longer than the mids, like a room, and a
+ *    held low note then sat in the low tail of the notes before it, heard as a smear (2026-12-06);
  *  - dense from the first millisecond (a plate has no discrete early echoes), with a 5ms fade-in so
  *    the onset doesn't click;
  *  - independent noise per channel, so the tail is fully decorrelated left/right — it spreads wide
@@ -31,7 +33,7 @@ export function generateImpulseResponse(
   const fadeOut = Math.floor(rate * 0.05);
   // ln(1000) = 6.91: amplitude down 60dB after rt seconds.
   const decayPerSample = (rt: number) => Math.exp(-6.91 / (rt * rate));
-  const lowDecay = decayPerSample(rt60Seconds * 1.1);
+  const lowDecay = decayPerSample(rt60Seconds * 0.6);
   const midDecay = decayPerSample(rt60Seconds);
   const highDecay = decayPerSample(rt60Seconds * 0.55);
   const onePole = (hz: number) => 1 - Math.exp((-2 * Math.PI * hz) / rate);

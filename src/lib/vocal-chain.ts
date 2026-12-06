@@ -137,6 +137,22 @@ const BUTTERWORTH_Q_DB = -3.0103;
 const butterworth = (type: "lowpass" | "highpass") =>
   new Tone.BiquadFilter({ type, frequency: 1000, Q: BUTTERWORTH_Q_DB });
 
+/** Echo ducking (see buildChain): dB the repeats go down while the voice sings. */
+const DELAY_DUCK_DB = 8;
+/** The voice's rectified level at `air` (staged loud passages ≈ 0.11) where the echo starts
+ * ducking (−40 dBFS, under any sung note) and where it's ducked in full (~7dB under a loud
+ * passage, so a soft note ducks it too). */
+const DUCK_FROM = 0.01;
+const DUCK_FULL = 0.05;
+/** Envelope smoothing, Hz. */
+const DUCK_SMOOTH_HZ = 4;
+/** Scales the envelope into the shaper's −1..1 input, where its curve has the resolution. */
+const DUCK_SCALE = 8;
+const smoothstep = (lo: number, hi: number, x: number) => {
+  const t = Math.min(1, Math.max(0, (x - lo) / (hi - lo)));
+  return t * t * (3 - 2 * t);
+};
+
 type Doubler = {
   send: Tone.Gain;
   highpass: Tone.Filter;
@@ -228,6 +244,13 @@ export type VocalChain = {
   delayLowpass: Tone.Filter;
   delay: Tone.PingPongDelay;
   delayToReverb: Tone.Gain;
+  duckDetector: Tone.WaveShaper;
+  duckSmooth: Tone.BiquadFilter;
+  duckScale: Tone.Gain;
+  duckCurve: Tone.WaveShaper;
+  /** How far the echo ducks (1 − its gain at full duck); 0 renders it unducked. */
+  duckDepth: Tone.Gain;
+  delayDuck: Tone.Gain;
   /** null when built without it — see buildChain. */
   doubler: Doubler | null;
   throwFx: ThrowFx | null;
@@ -304,22 +327,48 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
   const outputTrim = new Tone.Gain(1);
 
   // Sends, filtered on the way in: no lows (muddy, boomy tails) and no top end (sibilance smeared
-  // into the tail). Plate reverb 400Hz-8kHz.
+  // into the tail). Plate reverb 600Hz-8kHz, cut steeply (24dB/oct) below. A low voice's body sits
+  // at 150-600Hz with its harmonics closely spaced, so any tail there, left over from the notes
+  // before, lands between them and beats against a held note. The owner heard that as a smear on
+  // the low notes as they were held (2026-12-06). Measured on that take: the old gentle 400Hz
+  // cuts took a held low note's harmonic-to-in-between energy 4.6dB down. This cut, the echo's
+  // cut and ducking below, and the plate's damped lows (impulse-response.ts) bring that to 2.2dB,
+  // with the plate's loudness and the echo's level in the gaps unchanged.
   const rawContext = Tone.getContext().rawContext as unknown as BaseAudioContext;
-  const reverbSendHighpass = new Tone.Filter({ type: "highpass", frequency: 400 });
+  const reverbSendHighpass = new Tone.Filter({ type: "highpass", frequency: 600, rolloff: -24 });
   const reverbSendLowpass = new Tone.Filter({ type: "lowpass", frequency: 8000 });
   const reverbConvolver = new Tone.Convolver(generateImpulseResponse(rawContext));
   const reverbWet = new Tone.Gain(0);
   // Echo as a studio space, not a repeat of the words: a ping-pong delay whose repeats alternate
-  // left and right (never on the centered voice), band-limited to 400Hz-2.5kHz so they carry the
+  // left and right (never on the centered voice), band-limited to 800Hz-2.5kHz so they carry the
   // vowels' color but none of the consonants that make a repeat read as the word again, and fed
   // into the plate too, so each repeat blurs into the room. The bright, centered mono echo this
-  // replaces was heard as "a late repeat at the end of every word".
+  // replaces was heard as "a late repeat at the end of every word". Of the two sends, the echo
+  // smeared held notes more: its repeats are earlier notes at other pitches. So its low cut sits
+  // higher, and steep, above a low voice's body (see the plate's).
   const delaySend = new Tone.Gain(0);
-  const delayHighpass = new Tone.Filter({ type: "highpass", frequency: 400 });
+  const delayHighpass = new Tone.Filter({ type: "highpass", frequency: 800, rolloff: -24 });
   const delayLowpass = new Tone.Filter({ type: "lowpass", frequency: 2500, rolloff: -24 });
   const delay = new Tone.PingPongDelay({ delayTime: 0.375, feedback: 0.3, maxDelay: 2, wet: 1 });
   const delayToReverb = new Tone.Gain(0.5);
+  // Ducked echo: the repeats are turned down by DELAY_DUCK_DB while the voice sings and come back
+  // in the gaps, the usual way a pop lead's echo is set. Under a held note, a repeat is an earlier
+  // note at another pitch, and that was most of the smear on the held low notes (see the plate's
+  // send above). The detector reads the voice at `air`, where it's staged to −18 dBFS whatever
+  // level the take was recorded at: rectified, then smoothed by a 4Hz low-pass (~80ms, no
+  // flutter between syllables). The shaper maps that to how far down the repeats go: none under
+  // DUCK_FROM, all of DELAY_DUCK_DB from DUCK_FULL. AI mastering measures the echo unducked (see
+  // renderMix), so its level in the gaps stays where the measured target puts it.
+  const duckDetector = new Tone.WaveShaper((x) => Math.abs(x), 1024);
+  const duckSmooth = butterworth("lowpass");
+  duckSmooth.frequency.value = DUCK_SMOOTH_HZ;
+  const duckScale = new Tone.Gain(DUCK_SCALE);
+  const duckCurve = new Tone.WaveShaper(
+    (x) => -smoothstep(DUCK_FROM * DUCK_SCALE, DUCK_FULL * DUCK_SCALE, x),
+    1024,
+  );
+  const duckDepth = new Tone.Gain(1 - Tone.dbToGain(-DELAY_DUCK_DB));
+  const delayDuck = new Tone.Gain(1);
 
   // The doubler and throws run nodes (pitch-shift LFOs, a feedback delay) even with their sends at
   // zero — over twice the render time on its own — so an offline render that doesn't use them
@@ -360,8 +409,10 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
   saturationWet.connect(outputTrim);
   outputTrim.fan(vocalBus, reverbSendHighpass, delaySend);
   reverbSendHighpass.chain(reverbSendLowpass, reverbConvolver, reverbWet, vocalBus);
-  delaySend.chain(delayHighpass, delayLowpass, delay, vocalBus);
-  delay.chain(delayToReverb, reverbSendHighpass);
+  delaySend.chain(delayHighpass, delayLowpass, delay, delayDuck, vocalBus);
+  delayDuck.chain(delayToReverb, reverbSendHighpass);
+  air.chain(duckDetector, duckSmooth, duckScale, duckCurve, duckDepth);
+  duckDepth.connect(delayDuck.gain);
   if (doubler) {
     outputTrim.connect(doubler.send);
     doubler.wet.connect(vocalBus);
@@ -409,6 +460,12 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
     delayLowpass,
     delay,
     delayToReverb,
+    duckDetector,
+    duckSmooth,
+    duckScale,
+    duckCurve,
+    duckDepth,
+    delayDuck,
     doubler,
     throwFx,
     vocalBus,
@@ -574,12 +631,15 @@ const channelsOf = (buffer: AudioBuffer) =>
  * buffers the offline context owns: Chromium can silently stall an OfflineAudioContext whose
  * source references an AudioBuffer from a different context. Stereo, exactly as Studio plays it
  * live: the voice in the center, the plate spread across both sides, the backing at its own width.
+ * `unducked` renders the echo without its ducking: AI mastering measures the echo's level that
+ * way, so the target it sets is the echo's level in the gaps, where ducking doesn't reach.
  */
 export async function renderMix(
   vocal: AudioBuffer,
   backing: AudioBuffer | null,
   settings: MixSettings,
   stems: boolean,
+  { unducked = false }: { unducked?: boolean } = {},
 ): Promise<AudioBuffer> {
   const vocalData = channelsOf(vocal);
   const backingData = backing ? channelsOf(backing) : null;
@@ -598,6 +658,7 @@ export async function renderMix(
       const vocalBuffer = chain.player.buffer.get();
       if (vocalBuffer) setThrowEnvelope(chain, vocalBuffer);
       applyMix(chain, settings, stems);
+      if (unducked) chain.duckDepth.gain.value = 0;
       chain.player.start(0);
       if (backingData) chain.backingPlayer.start(0);
       if (chain.throwFx?.envelope.loaded) chain.throwFx.envelope.start(0);
