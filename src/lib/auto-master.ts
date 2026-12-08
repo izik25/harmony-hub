@@ -127,12 +127,14 @@ export function planProcessing({
   report.push({ key: "studio.reportWarmth" });
 
   // Plate reverb: ≈2.0s for a slow song down to 1.3s for a fast one — the usual pop vocal plate —
-  // with 20-40ms pre-delay so each word starts dry. How much is not guessed from a dial position:
+  // with a 1/32-note pre-delay (50-90ms), so each word and each note of a run starts dry and the
+  // plate blooms just behind it: at the old 20-40ms the tail landed on the notes themselves, part
+  // of the smear the owner heard on small runs (2026-12-08). How much is not guessed from a dial position:
   // Studio renders the take with and without it and sets the send so the reverb lands at a fixed
   // loudness under the dry voice (see reverbSendFor).
   const bpm = song.tempoBpm;
   const tail = bpm ? clamp(2.0 - (bpm - 75) * 0.015, 1.3, 2.0) : 1.6;
-  const preDelay = bpm ? clamp(60 / bpm / 16, 0.02, 0.04) : 0.03;
+  const preDelay = bpm ? clamp(60 / bpm / 8, 0.05, 0.09) : 0.07;
   // Audible on purpose: at −25 LU the owner heard no effect at all — "flat, nothing studio on the
   // voice" (2026-11-30). Listening tests have favored reverb as loud as ~9 LU under the dry voice;
   // this lands it at −18 LU over a dense arrangement up to −15 over a sparse one, where it's most
@@ -268,20 +270,35 @@ export function planLevels({
 }
 
 /**
- * The vocal/playback balance a take opens with, before any mastering: the voice measured
- * STARTING_GAP_LU over the backing. Fixed slider positions (115/95) left it to chance — Studio
- * plays the take at its raw level, typically −18 to −21 LUFS off a phone, against karaoke
- * backings mastered to −14 to −16.5, so the playback came out 4-5 LU over the singing. The gap
- * matches what AI mastering's balance (planLevels) lands on, so cleanup doesn't swing it: at +2 the
- * owner still heard the raw take under the playback (2026-11-30) — an unprocessed voice's swings
- * leave it sounding quieter than its loudness reads.
+ * The vocal/playback balance a take opens with, before any mastering: the voice STARTING_GAP_LU
+ * over the backing, read the way it's heard — the median, over the blocks where the voice sings, of
+ * the voice's momentary loudness (400ms, see momentaryLoudness) against the backing's at that same
+ * moment. Integrated loudness was the wrong yardstick for a raw take: it leans on the loud phrases,
+ * and an unprocessed voice spends most of its time well under them. Measured on the owner's take
+ * (2026-12-08), +4 LU integrated put the raw voice at a median +2.8 over the playback, against +4.0
+ * in the mastered mix, and the owner heard the playback very loud and the voice low until
+ * mastering. This aims higher than mastering's balance on purpose: the raw take has no compression
+ * or presence lift yet, and the owner wants the voice clearly on top from the first play. Half the
+ * correction raises the voice, half lowers the playback.
  */
-const STARTING_GAP_LU = 4;
+const STARTING_GAP_LU = 6;
 export function startingBalance(
-  vocalLufs: number,
-  backingLufs: number,
+  vocalBlocks: readonly number[],
+  backingBlocks: readonly number[],
 ): { vocalVolume: number; playbackVolume: number } {
-  const ratio = 10 ** ((STARTING_GAP_LU - (vocalLufs - backingLufs)) / 20);
+  const n = Math.min(vocalBlocks.length, backingBlocks.length);
+  const sung = vocalBlocks.slice(0, n).filter((v) => v > -70);
+  const top = [...sung].sort((a, b) => a - b)[Math.floor(sung.length * 0.95)] ?? -70;
+  const gaps: number[] = [];
+  for (let k = 0; k < n; k++) {
+    if (vocalBlocks[k] > -70 && vocalBlocks[k] >= top - 20 && backingBlocks[k] > -70) {
+      gaps.push(vocalBlocks[k] - backingBlocks[k]);
+    }
+  }
+  if (gaps.length === 0) return { vocalVolume: 115, playbackVolume: 95 };
+  gaps.sort((a, b) => a - b);
+  const gap = gaps[Math.floor(gaps.length / 2)];
+  const ratio = 10 ** ((STARTING_GAP_LU - gap) / 20);
   const vocalVolume = Math.round(clamp(115 * Math.sqrt(ratio), 60, 200));
   const playbackVolume = Math.round(clamp(vocalVolume / ratio, 20, 120));
   return { vocalVolume, playbackVolume };

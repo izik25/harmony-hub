@@ -41,7 +41,7 @@ import {
   applyPitchCorrectionOffThread,
   type ScaleMap,
 } from "@/lib/pitch-correct";
-import { analyzeSong, measureLoudness, NOTE_NAMES } from "@/lib/song-analysis";
+import { analyzeSong, measureLoudness, momentaryLoudness, NOTE_NAMES } from "@/lib/song-analysis";
 import { applyVocalPrep } from "@/lib/vocal-prep";
 import {
   applyMix,
@@ -207,6 +207,17 @@ function loudnessOf(buffer: AudioBuffer) {
     buffer.getChannelData(ch),
   );
   return measureLoudness(
+    channels.length === 1 ? [channels[0], channels[0]] : channels,
+    buffer.sampleRate,
+  );
+}
+
+/** Momentary loudness every 100ms (see momentaryLoudness), as heard — a mono buffer in both. */
+function momentaryOf(buffer: AudioBuffer) {
+  const channels = Array.from({ length: buffer.numberOfChannels }, (_, ch) =>
+    buffer.getChannelData(ch),
+  );
+  return momentaryLoudness(
     channels.length === 1 ? [channels[0], channels[0]] : channels,
     buffer.sampleRate,
   );
@@ -598,11 +609,11 @@ function StudioPage() {
         const inputTrimDb = buf
           ? Math.round(clamp(-18 - analyzeSignal(buf).vocalLevelDb, -24, 24) * 10) / 10
           : 0;
-        // Opening balance, measured: the voice a little over the playback (see startingBalance).
+        // Opening balance, measured: the voice clearly over the playback (see startingBalance).
         const backingBuf = sources.backingUrl ? chain.backingPlayer.buffer.get() : undefined;
         const balance =
           buf && backingBuf && sources.stems
-            ? startingBalance(loudnessOf(buf).lufs, loudnessOf(backingBuf).lufs)
+            ? startingBalance(momentaryOf(buf), momentaryOf(backingBuf))
             : {};
         mixRef.current = { ...mixRef.current, inputTrimDb, ...balance };
         setMix((m) => ({ ...m, inputTrimDb, ...balance }));

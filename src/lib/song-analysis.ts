@@ -429,13 +429,37 @@ export async function analyzeSong(
 /**
  * Integrated loudness per ITU-R BS.1770-4 (what LUFS meters and streaming services' normalization
  * measure): K-weighting (a +4dB shelf above ~1.7kHz and a 38Hz high-pass, the two biquads below,
- * derived for any sample rate the way pyloudnorm does), 400ms blocks every 100ms, an absolute gate
+ * derived for any sample rate the way pyloudnorm does; see blockPowers), 400ms blocks every 100ms, an absolute gate
  * at −70 LUFS and a relative gate 10 LU under the ungated mean. Also returns the sample peak.
  */
 export function measureLoudness(
   channels: Float32Array[],
   sampleRate: number,
 ): { lufs: number; peakDb: number } {
+  let peak = 0;
+  for (const ch of channels)
+    for (let i = 0; i < ch.length; i++) peak = Math.max(peak, Math.abs(ch[i]));
+  const blocks = blockPowers(channels, sampleRate);
+  const meanPower = (list: number[]) => list.reduce((a, b) => a + b, 0) / Math.max(1, list.length);
+  const absGated = blocks.filter((p) => powerToLufs(p) > -70);
+  const relativeGate = powerToLufs(meanPower(absGated)) - 10;
+  const gated = absGated.filter((p) => powerToLufs(p) > relativeGate);
+  return {
+    lufs: gated.length > 0 ? powerToLufs(meanPower(gated)) : -70,
+    peakDb: peak > 0 ? 20 * Math.log10(peak) : -100,
+  };
+}
+
+const powerToLufs = (power: number) => -0.691 + 10 * Math.log10(Math.max(power, 1e-12));
+
+/** BS.1770 momentary loudness (LUFS): K-weighted 400ms blocks every 100ms, ungated — block k
+ * starts at k·100ms. */
+export function momentaryLoudness(channels: Float32Array[], sampleRate: number): number[] {
+  return blockPowers(channels, sampleRate).map(powerToLufs);
+}
+
+/** K-weighted mean-square power of each 400ms block, every 100ms, summed over channels. */
+function blockPowers(channels: Float32Array[], sampleRate: number): number[] {
   const shelf = (() => {
     const f0 = 1681.974450955533;
     const gain = 3.999843853973347;
@@ -476,9 +500,6 @@ export function measureLoudness(
     return y;
   };
 
-  let peak = 0;
-  for (const ch of channels)
-    for (let i = 0; i < ch.length; i++) peak = Math.max(peak, Math.abs(ch[i]));
   const weighted = channels.map((ch) => biquad(biquad(ch, shelf), highpass));
   const block = Math.round(0.4 * sampleRate);
   const step = Math.round(0.1 * sampleRate);
@@ -493,13 +514,5 @@ export function measureLoudness(
     }
     blocks.push(power);
   }
-  const loudnessOf = (power: number) => -0.691 + 10 * Math.log10(Math.max(power, 1e-12));
-  const meanPower = (list: number[]) => list.reduce((a, b) => a + b, 0) / Math.max(1, list.length);
-  const absGated = blocks.filter((p) => loudnessOf(p) > -70);
-  const relativeGate = loudnessOf(meanPower(absGated)) - 10;
-  const gated = absGated.filter((p) => loudnessOf(p) > relativeGate);
-  return {
-    lufs: gated.length > 0 ? loudnessOf(meanPower(gated)) : -70,
-    peakDb: peak > 0 ? 20 * Math.log10(peak) : -100,
-  };
+  return blocks;
 }

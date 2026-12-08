@@ -402,6 +402,75 @@ function boxSmooth(values: ArrayLike<number>, radius: number): Float64Array {
   return out;
 }
 
+const median = (values: readonly number[]) => {
+  const sorted = [...values].sort((x, y) => x - y);
+  return sorted[Math.floor(sorted.length / 2)];
+};
+
+/** An ornament inside a note (see splitOrnaments): a stretch at least ORNAMENT_MIN_SEC long that
+ * leaves the note's center by more than ORNAMENT_FROM semitones, reaches ORNAMENT_PEAK, and holds
+ * a level of its own (ORNAMENT_MIN_SEC of it within ±ORNAMENT_FLAT of its median). */
+const ORNAMENT_FROM = 0.6;
+const ORNAMENT_PEAK = 0.95;
+const ORNAMENT_FLAT = 0.35;
+const ORNAMENT_MIN_SEC = 0.05;
+
+/**
+ * Splits a note around the ornaments sung inside it: the neighbor notes of a turn or a run (a
+ * semitone or a tone up and back, 60-150ms each), which come and go too smoothly for the note
+ * splitting above to catch them. Left inside the note, its drift correction and lock pulled them
+ * onto the note's center: on the owner's takes, a held upper neighbor (+1.3 semitones for 140ms)
+ * and the top of a turn (+1.4) came out flat on the main note, and the correction had to swing
+ * the voice a semitone and more within a few tens of ms each way. The owner heard that as a smear
+ * on small runs and drawn-out notes (2026-12-08). Split out, each ornament is a short note of its
+ * own, tuned to its own note with its shape kept, and the frames between are glided across like
+ * any passing pitch.
+ *
+ * Vibrato isn't an ornament: it swings both ways around the center, peaks under a semitone even
+ * when wide (±0.7-0.8 on these takes), and never holds a level. A scoop into a note doesn't hold
+ * one either. Returns [start, end) frame ranges, in order; pieces under MIN_NOTE_SEC are dropped
+ * by the caller as passing pitches.
+ */
+function splitOrnaments(
+  smooth: Float64Array,
+  start: number,
+  end: number,
+  frameSec: number,
+): [number, number][] {
+  const minFrames = Math.ceil(ORNAMENT_MIN_SEC / frameSec);
+  const center = median(Array.from(smooth.subarray(start, end)));
+  for (let i = start; i < end;) {
+    const dev = smooth[i] - center;
+    if (Math.abs(dev) <= ORNAMENT_FROM) {
+      i++;
+      continue;
+    }
+    const side = Math.sign(dev);
+    let j = i;
+    while (j < end && (smooth[j] - center) * side > ORNAMENT_FROM) j++;
+    const stretch = Array.from(smooth.subarray(i, j));
+    const level = median(stretch);
+    const peak = Math.max(...stretch.map((v) => (v - center) * side));
+    const flat = stretch.filter((v) => Math.abs(v - level) <= ORNAMENT_FLAT).length;
+    if (j - i >= minFrames && peak >= ORNAMENT_PEAK && flat >= minFrames) {
+      // The ornament runs from where the voice crosses halfway to its level, both ways.
+      const half = (level - center) / 2;
+      let s = i;
+      while (s > start && (smooth[s - 1] - center) * side > Math.abs(half)) s--;
+      let e = j;
+      while (e < end && (smooth[e] - center) * side > Math.abs(half)) e++;
+      // The rest is split again — a run has more than one neighbor note.
+      return [
+        ...(s > start ? splitOrnaments(smooth, start, s, frameSec) : []),
+        [s, e],
+        ...(e < end ? splitOrnaments(smooth, e, end, frameSec) : []),
+      ];
+    }
+    i = j;
+  }
+  return [[start, end]];
+}
+
 /**
  * Splits the pitch track into notes the way a pitch editor's "blobs" do: a run of voiced frames
  * that stays near its own center. Vibrato (a fast swing of up to about a semitone around the
@@ -444,18 +513,19 @@ function segmentNotes(
             Math.abs(smooth[k] - runSum / (k - runStart)) > 0.9));
       if (ends) {
         if (k - runStart >= minFrames) {
-          const semis = Array.from(smooth.subarray(runStart, k));
-          const sorted = [...semis].sort((x, y) => x - y);
-          const centerSemis = sorted[Math.floor(sorted.length / 2)];
-          notes.push({
-            start: a + runStart,
-            end: a + k,
-            semis,
-            centerSemis,
-            targetSemis: 0,
-            residual: 0,
-            confidence: 1,
-          });
+          for (const [s, e] of splitOrnaments(smooth, runStart, k, frameSec)) {
+            if (e - s < minFrames) continue;
+            const semis = Array.from(smooth.subarray(s, e));
+            notes.push({
+              start: a + s,
+              end: a + e,
+              semis,
+              centerSemis: median(semis),
+              targetSemis: 0,
+              residual: 0,
+              confidence: 1,
+            });
+          }
         }
         runStart = k;
         runSum = 0;
@@ -758,9 +828,12 @@ function shiftTrack(
   // it landed late and narrowed far less than it should.
   const raw = new Float32Array(n).fill(NaN);
   const detail = new Float32Array(n);
+  // 0-1 per frame: how wide the movement inside its note is (see WIDE_FROM).
+  const wide = new Float32Array(n);
   const active = new Uint8Array(n);
   const frameSec = track.hop / sampleRate;
   const driftRadius = Math.max(1, Math.round(DRIFT_RADIUS_SEC / frameSec));
+  const wideRadius = Math.max(1, Math.round(WIDE_RADIUS_SEC / frameSec));
   // The higher the strength, the faster a note's scoop and its tail are pulled onto it:
   // ATTACK_SEC at 0.85, ATTACK_MIN_SEC from 0.95.
   const attackFramesFor = (strength: number) =>
@@ -786,6 +859,7 @@ function shiftTrack(
       sureError * centerAmount * lengthScale * smoothstep(0.01, 0.05, Math.abs(sureError));
     landSemis[index] = note.centerSemis + centerShift;
     const slow = boxSmooth(semis, driftRadius);
+    const width = localWidth(semis, wideRadius);
     for (let i = 0; i < semis.length; i++) {
       const wander = slow[i] - note.centerSemis;
       const drift = wander * smoothstep(0.03, 0.08, Math.abs(wander));
@@ -793,9 +867,15 @@ function shiftTrack(
       const attack = smoothstep(0, attackFrames, i);
       // Eased back out over the note's last ~30ms, so the shift doesn't step where it ends.
       const release = smoothstep(0, attackFrames * 0.6, semis.length - 1 - i);
+      const keep = smoothstep(WIDE_FROM, WIDE_FULL, width[i]);
+      wide[note.start + i] = keep;
       raw[note.start + i] = centerShift;
       detail[note.start + i] =
-        -(drift * driftAmount + fast * tight) * lengthScale * attack * release;
+        -(drift * driftAmount + fast * tight) *
+        lengthScale *
+        attack *
+        release *
+        (1 - WIDE_KEEP * keep);
     }
   }
 
@@ -920,7 +1000,8 @@ function shiftTrack(
       const i = note.start + k;
       const f0 = track.f0[i];
       if (f0 == null) continue;
-      const w = lock * smoothstep(0, lockRamp, k) * smoothstep(0, lockRamp, len - 1 - k);
+      const w =
+        lock * smoothstep(0, lockRamp, k) * smoothstep(0, lockRamp, len - 1 - k) * (1 - wide[i]);
       shifts[i] += (landSemis[index] - toSemis(f0, referenceA4) - shifts[i]) * w;
     }
   }
@@ -955,6 +1036,34 @@ const DRIFT_RADIUS_SEC = 0.06;
  * (The "pulled" words once blamed on narrowing were notes aimed at the wrong target — fixed by the
  * singer offset.) */
 const TIGHT_MAX = 0.85;
+/** Wide movement inside a note — a trill between two notes, or a vibrato swinging well over a
+ * semitone, both part of the Mizrahi style on the owner's takes — is the singer's ornament, not
+ * wobble to take out. Narrowed like a normal vibrato, 1.4-1.6 semitones of it came out a straight
+ * line, and that took a correction swinging ±0.7 semitone five times a second, which the owner
+ * heard as a smear (2026-12-08). Measured over ±WIDE_RADIUS_SEC (about one cycle): from WIDE_FROM
+ * semitones peak to peak, the drift/narrowing eases off, to WIDE_KEEP less of it (and no lock) from
+ * WIDE_FULL. The note's center is still tuned in full, and a normal vibrato (±0.3-0.5) is narrowed
+ * as before. */
+const WIDE_RADIUS_SEC = 0.1;
+const WIDE_FROM = 0.9;
+const WIDE_FULL = 1.4;
+const WIDE_KEEP = 0.6;
+
+/** Peak-to-peak of `values` over ±radius around each point. */
+function localWidth(values: readonly number[], radius: number): Float64Array {
+  const out = new Float64Array(values.length);
+  for (let i = 0; i < values.length; i++) {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let k = Math.max(0, i - radius); k <= Math.min(values.length - 1, i + radius); k++) {
+      lo = Math.min(lo, values[k]);
+      hi = Math.max(hi, values[k]);
+    }
+    out[i] = hi - lo;
+  }
+  return out;
+}
+
 /** Note lock (see shiftTrack): how much of each frame inside a note is pulled onto the note itself
  * — the voice's own fast wobble taken out — reached at 0.95. It's what made the tuning audible:
  * hard-tune's frame-by-frame lock at the old 93-97% put 84-97% of each note within 15 cents of it,

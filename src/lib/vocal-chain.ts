@@ -139,6 +139,9 @@ const butterworth = (type: "lowpass" | "highpass") =>
 
 /** Echo ducking (see buildChain): dB the repeats go down while the voice sings. */
 const DELAY_DUCK_DB = 8;
+/** Plate ducking, the same way but lighter: the reverb stays around the voice while it sings and
+ * opens up in the gaps. */
+const REVERB_DUCK_DB = 4;
 /** The voice's rectified level at `air` (staged loud passages ≈ 0.11) where the echo starts
  * ducking (−40 dBFS, under any sung note) and where it's ducked in full (~7dB under a loud
  * passage, so a soft note ducks it too). */
@@ -251,6 +254,9 @@ export type VocalChain = {
   /** How far the echo ducks (1 − its gain at full duck); 0 renders it unducked. */
   duckDepth: Tone.Gain;
   delayDuck: Tone.Gain;
+  /** The same for the plate's return. */
+  reverbDuckDepth: Tone.Gain;
+  reverbDuck: Tone.Gain;
   /** null when built without it — see buildChain. */
   doubler: Doubler | null;
   throwFx: ThrowFx | null;
@@ -369,6 +375,12 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
   );
   const duckDepth = new Tone.Gain(1 - Tone.dbToGain(-DELAY_DUCK_DB));
   const delayDuck = new Tone.Gain(1);
+  // The plate's return ducks off the same detector, by REVERB_DUCK_DB: in a run, each note's tail
+  // otherwise lands on the next notes, at their neighbors' pitches, and blurs them together — the
+  // smear the owner still heard on small runs and drawn-out notes after the low-note fix
+  // (2026-12-08). Measured unducked like the echo, so its level in the gaps is unchanged.
+  const reverbDuckDepth = new Tone.Gain(1 - Tone.dbToGain(-REVERB_DUCK_DB));
+  const reverbDuck = new Tone.Gain(1);
 
   // The doubler and throws run nodes (pitch-shift LFOs, a feedback delay) even with their sends at
   // zero — over twice the render time on its own — so an offline render that doesn't use them
@@ -408,11 +420,13 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
   saturationDry.connect(outputTrim);
   saturationWet.connect(outputTrim);
   outputTrim.fan(vocalBus, reverbSendHighpass, delaySend);
-  reverbSendHighpass.chain(reverbSendLowpass, reverbConvolver, reverbWet, vocalBus);
+  reverbSendHighpass.chain(reverbSendLowpass, reverbConvolver, reverbWet, reverbDuck, vocalBus);
   delaySend.chain(delayHighpass, delayLowpass, delay, delayDuck, vocalBus);
   delayDuck.chain(delayToReverb, reverbSendHighpass);
   air.chain(duckDetector, duckSmooth, duckScale, duckCurve, duckDepth);
   duckDepth.connect(delayDuck.gain);
+  duckCurve.connect(reverbDuckDepth);
+  reverbDuckDepth.connect(reverbDuck.gain);
   if (doubler) {
     outputTrim.connect(doubler.send);
     doubler.wet.connect(vocalBus);
@@ -466,6 +480,8 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
     duckCurve,
     duckDepth,
     delayDuck,
+    reverbDuckDepth,
+    reverbDuck,
     doubler,
     throwFx,
     vocalBus,
@@ -631,8 +647,8 @@ const channelsOf = (buffer: AudioBuffer) =>
  * buffers the offline context owns: Chromium can silently stall an OfflineAudioContext whose
  * source references an AudioBuffer from a different context. Stereo, exactly as Studio plays it
  * live: the voice in the center, the plate spread across both sides, the backing at its own width.
- * `unducked` renders the echo without its ducking: AI mastering measures the echo's level that
- * way, so the target it sets is the echo's level in the gaps, where ducking doesn't reach.
+ * `unducked` renders the echo and the plate without their ducking: AI mastering measures their
+ * levels that way, so the targets it sets are their levels in the gaps, where ducking doesn't reach.
  */
 export async function renderMix(
   vocal: AudioBuffer,
@@ -658,7 +674,10 @@ export async function renderMix(
       const vocalBuffer = chain.player.buffer.get();
       if (vocalBuffer) setThrowEnvelope(chain, vocalBuffer);
       applyMix(chain, settings, stems);
-      if (unducked) chain.duckDepth.gain.value = 0;
+      if (unducked) {
+        chain.duckDepth.gain.value = 0;
+        chain.reverbDuckDepth.gain.value = 0;
+      }
       chain.player.start(0);
       if (backingData) chain.backingPlayer.start(0);
       if (chain.throwFx?.envelope.loaded) chain.throwFx.envelope.start(0);
