@@ -135,6 +135,7 @@ The work is in sound, so the screens that touch a recording (Record, Studio, Fix
 - Rubik for every word in every script; Unbounded only for numeric readouts (prizes, coins, counts).
 - The level meter (gold body, coral peak) is the signature motif.
 - Exponential settle on touch (`--ease-snappy`), no bounce.
+- Screens change with a "stage-light" cut: the old screen's light drops while the new one comes up, and the nav bars never move (see Motion).
 
 ## Colors
 
@@ -264,6 +265,20 @@ Depth here is mostly tonal. Each panel step is a few points lighter than the one
 ### Navigation
 - **Bottom nav:** five slots. Inactive items are haze. The active item is marigold, lifted 2px, with a small marigold dot above it. The center slot is the coral create button, which opens the Record / Go Live / Upload sheet.
 - **Overlay variant (feed):** white at 70% over a black gradient.
+- **Top bar:** level with the page at the top of a screen (no seam under the logo); it settles into the card tone with a hairline once content scrolls under it (scroll-driven, `topbar-settle`). Browsers without scroll timelines keep the solid panel.
+- **Loading line:** a 2px marigold meter across the top while a navigation loads (`RouteProgress`), shown only after 150ms; it fills and fades on arrival.
+
+## Motion
+
+**Stage-light cuts.** Every route change is a view transition (`lib/view-transitions.ts` picks the type, `styles.css` owns the motion). The screen you leave has its house light dropped: it dims, recedes and softens. The next one comes up into the light. The top bar, bottom nav and side nav are named layers, so they hold still while only the content cuts. When a screen has no nav (studio, admin), the bars drop away and come back up.
+- **stage** (default): the old screen dims and shrinks to 96.5%; the new one opens from a feathered pool of light at the upper focal point.
+- **tab-forward / tab-back:** a short sideways move toward the tapped tab, in nav order, mirrored in RTL (`--vt-dir`).
+- **push / pop:** a detail screen slides over from the inline end while the list sinks into the dark; back out reverses it.
+- **rise / sink:** the create flow (record, upload, studio) comes up from below, where the create button is, with the light pool opening from the bottom edge.
+- Search-param or hash changes never animate the page.
+- **Timing:** entrances 460ms on `--ease-snappy`, exits 240ms on an ease-in. Reduced motion turns every cut into a 160ms crossfade, with no movement, blur or zoom.
+
+**Overlays.** Sheets, dialogs and menus dim the stage behind them (violet-black at 74% with a 2px softening), never flat black. Sheets slide in 420ms on the settle curve and leave in 220ms; bottom sheets carry a grab handle and cap at 672px wide. Dialogs sit 16px in from the phone edges with 22px corners and come into focus (fade, 95% → 100%, 6px blur clearing) in 300ms. Menu items highlight in the muted panel tone, never a marigold fill. Close buttons are 44px circles at the inline end.
 
 ### Named Rules
 **The Scroll-Safe Control Rule.** Any control that sits inside a scrolling list and changes a value (sliders, steppers, toggles in long panels) must not react to a touch that starts a scroll. Value controls on touch begin only after intent is clear: a horizontal drag past a small threshold. Never use a bare `<input type="range">` in a scrolling panel on mobile.

@@ -5,6 +5,7 @@ import {
   createRootRouteWithContext,
   redirect,
   useRouter,
+  useRouterState,
   HeadContent,
   Scripts,
 } from "@tanstack/react-router";
@@ -151,6 +152,13 @@ function RootShell({ children }: { children: ReactNode }) {
   );
 }
 
+// A thin meter line across the top while a navigation is still loading. It waits 150ms before it
+// shows, so quick hops never flash it, and fills to the end as it fades when the screen arrives.
+function RouteProgress() {
+  const pending = useRouterState({ select: (s) => s.status === "pending" });
+  return <div aria-hidden className="route-progress" data-active={pending ? "" : undefined} />;
+}
+
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const { i18n: activeI18n } = useTranslation();
@@ -162,6 +170,7 @@ function RootComponent() {
   return (
     <DirectionProvider dir={isRTL(activeI18n.language) ? "rtl" : "ltr"}>
       <QueryClientProvider client={queryClient}>
+        <RouteProgress />
         <Outlet />
         <Toaster position="top-center" />
       </QueryClientProvider>

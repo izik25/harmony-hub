@@ -69,7 +69,7 @@ export function SideNav() {
   const isActive = (to: string) => (to === "/" ? pathname === "/" : pathname.startsWith(to));
 
   return (
-    <aside className="sticky top-0 hidden h-dvh w-64 shrink-0 flex-col border-e border-border px-3 py-5 lg:flex">
+    <aside className="vt-side-nav sticky top-0 hidden h-dvh w-64 shrink-0 flex-col border-e border-border px-3 py-5 lg:flex">
       <Link to="/" className="mb-6 px-3">
         <img
           src="/brand/logo-wordmark-alpha.png"

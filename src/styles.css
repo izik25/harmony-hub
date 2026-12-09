@@ -281,3 +281,349 @@
 @utility nav-surface {
   background: var(--card);
 }
+
+/* ───────────────────────── Stage-light route transitions ─────────────────────────
+   Every route change runs in a view transition (router.tsx → lib/view-transitions.ts picks the
+   type). The idea is a stage between songs: the house light drops on the screen you leave (it dims,
+   recedes and softens) and the next one comes up into a pool of light. The nav bars are named
+   layers, so they hold still and only the content cuts. Exits are quicker than entrances. */
+:root {
+  --vt-in: 460ms;
+  --vt-out: 240ms;
+  --vt-ease-out: cubic-bezier(0.4, 0, 1, 1);
+  /* +1 in LTR, −1 in RTL: "forward" through the tabs moves toward the inline end. */
+  --vt-dir: 1;
+}
+:root[dir="rtl"] {
+  --vt-dir: -1;
+}
+
+.vt-bottom-nav {
+  view-transition-name: bottom-nav;
+}
+.vt-side-nav {
+  view-transition-name: side-nav;
+}
+.vt-top-bar {
+  view-transition-name: top-bar;
+}
+
+/* The chrome doesn't animate between screens that both have it (only a plain crossfade when its
+   look changes, e.g. the feed's overlay nav ↔ the solid one)… */
+::view-transition-group(bottom-nav),
+::view-transition-group(side-nav),
+::view-transition-group(top-bar) {
+  animation-duration: 260ms;
+  animation-timing-function: var(--ease-snappy);
+}
+::view-transition-old(bottom-nav),
+::view-transition-new(bottom-nav),
+::view-transition-old(top-bar),
+::view-transition-new(top-bar) {
+  animation-duration: 200ms;
+}
+/* …and when a screen has none (record, studio) the bottom nav drops away and comes back up. */
+::view-transition-old(bottom-nav):only-child {
+  animation: vt-nav-drop var(--vt-out) var(--vt-ease-out) both;
+}
+::view-transition-new(bottom-nav):only-child {
+  animation: vt-nav-drop var(--vt-in) var(--ease-snappy) reverse both;
+}
+::view-transition-old(top-bar):only-child {
+  animation: vt-bar-lift var(--vt-out) var(--vt-ease-out) both;
+}
+::view-transition-new(top-bar):only-child {
+  animation: vt-bar-lift var(--vt-in) var(--ease-snappy) reverse both;
+}
+
+/* Default cut ("stage"): light down on the old screen, a pool of light opens on the new one. */
+::view-transition-old(root) {
+  animation: vt-house-down var(--vt-out) var(--vt-ease-out) both;
+}
+/* The light pool's reach and where it opens from; registered so the radius can be animated. */
+@property --vt-reach {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 300%;
+}
+::view-transition-new(root) {
+  --vt-focus: 38%;
+  animation:
+    vt-house-up var(--vt-in) var(--ease-snappy) both,
+    vt-spotlight var(--vt-in) var(--ease-snappy) both;
+  mask-image: radial-gradient(
+    ellipse var(--vt-reach) calc(var(--vt-reach) * 0.8) at 50% var(--vt-focus),
+    #000 50%,
+    transparent 100%
+  );
+}
+
+/* Between the main tabs: a short sideways move in the direction of the tapped tab. */
+:active-view-transition-type(tab-forward)::view-transition-old(root) {
+  animation: vt-tab-out-back var(--vt-out) var(--vt-ease-out) both;
+}
+:active-view-transition-type(tab-forward)::view-transition-new(root) {
+  animation: vt-tab-in-ahead var(--vt-in) var(--ease-snappy) both;
+  mask-image: none;
+}
+:active-view-transition-type(tab-back)::view-transition-old(root) {
+  animation: vt-tab-out-ahead var(--vt-out) var(--vt-ease-out) both;
+}
+:active-view-transition-type(tab-back)::view-transition-new(root) {
+  animation: vt-tab-in-back var(--vt-in) var(--ease-snappy) both;
+  mask-image: none;
+}
+
+/* Into a detail screen: it slides over from the inline end while the list sinks into the dark.
+   Back out: the detail slides away and the list comes forward again. */
+:active-view-transition-type(push)::view-transition-old(root) {
+  animation: vt-recede 380ms var(--ease-snappy) both;
+}
+:active-view-transition-type(push)::view-transition-new(root) {
+  animation: vt-slide-in-end var(--vt-in) var(--ease-snappy) both;
+  mask-image: none;
+}
+:active-view-transition-type(pop)::view-transition-old(root) {
+  animation: vt-slide-out-end 300ms var(--vt-ease-out) both;
+  z-index: 1;
+}
+:active-view-transition-type(pop)::view-transition-new(root) {
+  animation: vt-recede 420ms var(--ease-snappy) reverse both;
+  mask-image: none;
+}
+
+/* The create flow comes up from below, where the create button is, and sinks back down. */
+:active-view-transition-type(rise)::view-transition-old(root) {
+  animation: vt-recede 400ms var(--ease-snappy) both;
+}
+:active-view-transition-type(rise)::view-transition-new(root) {
+  animation:
+    vt-rise var(--vt-in) var(--ease-snappy) both,
+    vt-spotlight var(--vt-in) var(--ease-snappy) both;
+  --vt-focus: 100%;
+}
+:active-view-transition-type(sink)::view-transition-old(root) {
+  animation: vt-sink 300ms var(--vt-ease-out) both;
+  z-index: 1;
+}
+:active-view-transition-type(sink)::view-transition-new(root) {
+  animation: vt-recede 420ms var(--ease-snappy) reverse both;
+  mask-image: none;
+}
+
+@keyframes vt-house-down {
+  to {
+    opacity: 0;
+    transform: scale(0.965);
+    filter: brightness(0.45) blur(3px);
+  }
+}
+@keyframes vt-house-up {
+  from {
+    opacity: 0;
+    transform: scale(1.012);
+    filter: blur(5px);
+  }
+  60% {
+    opacity: 1;
+  }
+}
+/* The light pool: a feathered ellipse that grows from the focal point until it covers the screen. */
+@keyframes vt-spotlight {
+  from {
+    --vt-reach: 45%;
+  }
+  to {
+    --vt-reach: 300%;
+  }
+}
+@keyframes vt-recede {
+  to {
+    transform: scale(0.94);
+    filter: brightness(0.35);
+    opacity: 0.3;
+  }
+}
+@keyframes vt-slide-in-end {
+  from {
+    transform: translateX(calc(var(--vt-dir) * 34%));
+    opacity: 0;
+    filter: blur(4px);
+  }
+  50% {
+    opacity: 1;
+  }
+  to {
+    transform: none;
+    filter: none;
+  }
+}
+@keyframes vt-slide-out-end {
+  to {
+    transform: translateX(calc(var(--vt-dir) * 34%));
+    opacity: 0;
+    filter: blur(3px);
+  }
+}
+@keyframes vt-tab-out-back {
+  to {
+    transform: translateX(calc(var(--vt-dir) * -7%));
+    opacity: 0;
+    filter: brightness(0.5) blur(2px);
+  }
+}
+@keyframes vt-tab-out-ahead {
+  to {
+    transform: translateX(calc(var(--vt-dir) * 7%));
+    opacity: 0;
+    filter: brightness(0.5) blur(2px);
+  }
+}
+@keyframes vt-tab-in-ahead {
+  from {
+    transform: translateX(calc(var(--vt-dir) * 9%));
+    opacity: 0;
+    filter: blur(4px);
+  }
+}
+@keyframes vt-tab-in-back {
+  from {
+    transform: translateX(calc(var(--vt-dir) * -9%));
+    opacity: 0;
+    filter: blur(4px);
+  }
+}
+@keyframes vt-rise {
+  from {
+    transform: translateY(9%) scale(0.98);
+    opacity: 0;
+    filter: blur(4px);
+  }
+  55% {
+    opacity: 1;
+  }
+}
+@keyframes vt-sink {
+  to {
+    transform: translateY(12%) scale(0.98);
+    opacity: 0;
+  }
+}
+@keyframes vt-nav-drop {
+  to {
+    transform: translateY(110%);
+    opacity: 0;
+  }
+}
+@keyframes vt-bar-lift {
+  to {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+}
+
+/* Less motion: every cut becomes a short crossfade. Nothing moves, blurs or zooms. */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation-duration: 160ms !important;
+    animation-timing-function: ease !important;
+  }
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    mask-image: none !important;
+  }
+  ::view-transition-old(*) {
+    animation-name: vt-fade-out !important;
+  }
+  ::view-transition-new(*) {
+    animation-name: vt-fade-in !important;
+  }
+}
+@keyframes vt-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes vt-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Top bar: level with the page while you're at the top, so there's no seam under the logo; it
+   settles into a panel with a hairline once content scrolls beneath it. Browsers without
+   scroll-driven animations keep the solid panel all the time. */
+@property --bar-bg {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: oklch(0.205 0.016 280);
+}
+@property --bar-line {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: oklch(1 0 0 / 0.09);
+}
+.topbar-settle {
+  background: var(--bar-bg);
+  border-bottom-color: var(--bar-line);
+}
+@supports (animation-timeline: scroll()) {
+  .topbar-settle {
+    --bar-bg: var(--background);
+    --bar-line: transparent;
+    animation: vt-bar-settle linear both;
+    animation-timeline: scroll(root block);
+    animation-range: 0 56px;
+  }
+}
+@keyframes vt-bar-settle {
+  from {
+    --bar-bg: var(--background);
+    --bar-line: transparent;
+  }
+  to {
+    --bar-bg: var(--card);
+    --bar-line: var(--border);
+  }
+}
+
+/* Route loading line (see RouteProgress in __root.tsx): a marigold meter that creeps toward the
+   end while loading, then fills and fades out on arrival. */
+.route-progress {
+  position: fixed;
+  inset-inline: 0;
+  top: 0;
+  z-index: 70;
+  height: 2px;
+  background: var(--brand-gold);
+  box-shadow: 0 0 10px oklch(0.82 0.15 88 / 0.55);
+  transform-origin: var(--progress-origin, left);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 320ms ease 80ms;
+}
+:root[dir="rtl"] .route-progress {
+  --progress-origin: right;
+}
+.route-progress[data-active] {
+  opacity: 1;
+  transition: none;
+  animation: route-progress-run 9s cubic-bezier(0.08, 0.7, 0.2, 1) 150ms both;
+}
+@keyframes route-progress-run {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(0.92);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .route-progress[data-active] {
+    animation-duration: 0s;
+    animation-delay: 150ms;
+    transform: scaleX(0.92);
+  }
+}
