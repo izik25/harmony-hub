@@ -280,7 +280,7 @@ export const es = {
     nothingToPublish: "No hay nada que publicar.",
     cleanupTitle: "Limpieza y masterización de voz con IA",
     cleanupDesc:
-      "Un toque lo hace todo: primero la IA elimina el eco de la sala, el ruido de fondo y cualquier música que se haya colado en tu micrófono. Después nuestro motor analiza la canción —su tonalidad, su tempo y cómo se sitúa tu voz frente a la música en todo el espectro— y la masteriza según lo que realmente encontró: equilibrio, presencia, reverb sincronizada con el ritmo, afinación hacia la escala de la canción y un nivel final listo para publicar. Abre la Masterización manual más abajo para ajustar lo que quieras tú mismo.",
+      "Ocurre solo en cuanto abres el Estudio: primero la IA elimina el eco de la sala, el ruido de fondo y cualquier música que se haya colado en tu micrófono. Después nuestro motor analiza la canción —su tonalidad, su tempo y cómo se sitúa tu voz frente a la música en todo el espectro— y la masteriza según lo que realmente encontró: equilibrio, presencia, reverb sincronizada con el ritmo, afinación hacia la escala de la canción y un nivel final listo para publicar. Abre la Masterización manual más abajo para ajustar lo que quieras tú mismo.",
     cleanupStart: "Limpiar y masterizar mi pista",
     cleanupFailed: "La limpieza con IA falló en Replicate; no se cambió nada. Inténtalo de nuevo.",
     cleanupReady: "Listo: limpia, equilibrada y masterizada.",

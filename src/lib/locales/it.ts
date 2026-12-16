@@ -281,7 +281,7 @@ export const it = {
     nothingToPublish: "Niente da pubblicare.",
     cleanupTitle: "Pulizia vocale e mastering IA",
     cleanupDesc:
-      "Un tocco fa tutto: prima l'IA rimuove l'eco della stanza, il rumore di fondo e qualsiasi musica finita nel microfono. Poi il nostro motore analizza il brano (tonalità, tempo e come la tua voce si colloca rispetto alla musica su tutto lo spettro) e lo masterizza in base a ciò che ha davvero trovato: bilanciamento, presenza, riverbero a tempo, intonazione sulla scala del brano e un livello finale pronto per l'uscita. Apri il Mastering manuale qui sotto per rifinire tutto da te.",
+      "Succede da solo appena apri lo Studio: prima l'IA rimuove l'eco della stanza, il rumore di fondo e qualsiasi musica finita nel microfono. Poi il nostro motore analizza il brano (tonalità, tempo e come la tua voce si colloca rispetto alla musica su tutto lo spettro) e lo masterizza in base a ciò che ha davvero trovato: bilanciamento, presenza, riverbero a tempo, intonazione sulla scala del brano e un livello finale pronto per l'uscita. Apri il Mastering manuale qui sotto per rifinire tutto da te.",
     cleanupStart: "Pulisci e masterizza il mio brano",
     cleanupFailed: "La pulizia IA su Replicate non è riuscita: non è cambiato nulla. Riprova.",
     cleanupReady: "Pronto: pulito, bilanciato e masterizzato.",

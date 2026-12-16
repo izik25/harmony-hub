@@ -281,7 +281,7 @@ export const fr = {
     nothingToPublish: "Rien à publier.",
     cleanupTitle: "Nettoyage vocal et mastering IA",
     cleanupDesc:
-      "Une seule touche fait tout : d'abord l'IA supprime l'écho de la pièce, le bruit de fond et toute musique captée par ton micro. Ensuite notre moteur analyse la chanson — sa tonalité, son tempo et la place de ta voix face à la musique sur tout le spectre — et la masterise selon ce qu'il a réellement trouvé : équilibre, présence, réverb calée sur le tempo, justesse vers la gamme de la chanson et un niveau final prêt à sortir. Ouvre le Mastering manuel ci-dessous pour tout ajuster toi-même.",
+      "Tout se fait tout seul dès que tu ouvres le Studio : d'abord l'IA supprime l'écho de la pièce, le bruit de fond et toute musique captée par ton micro. Ensuite notre moteur analyse la chanson — sa tonalité, son tempo et la place de ta voix face à la musique sur tout le spectre — et la masterise selon ce qu'il a réellement trouvé : équilibre, présence, réverb calée sur le tempo, justesse vers la gamme de la chanson et un niveau final prêt à sortir. Ouvre le Mastering manuel ci-dessous pour tout ajuster toi-même.",
     cleanupStart: "Nettoyer et masteriser mon morceau",
     cleanupFailed: "Le nettoyage IA a échoué sur Replicate — rien n'a été modifié. Réessaie.",
     cleanupReady: "Prêt — nettoyé, équilibré et masterisé.",

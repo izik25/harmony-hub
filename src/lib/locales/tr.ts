@@ -278,7 +278,7 @@ export const tr = {
     nothingToPublish: "Yayınlanacak bir şey yok.",
     cleanupTitle: "Yapay Zekâ Vokal Temizleme ve Mastering",
     cleanupDesc:
-      "Tek dokunuş hepsini halleder: önce yapay zekâ oda yankısını, arka plan gürültüsünü ve mikrofona sızan müziği temizler. Ardından motorumuz şarkıyı analiz eder — tonunu, temposunu ve sesinin tüm frekanslarda müzikle nasıl durduğunu — ve gerçekte bulduğuna göre master eder: denge, netlik, ritme göre ayarlı reverb, şarkının gamına göre perde düzeltme ve yayına hazır son seviye. Her şeyi kendin ince ayarlamak için aşağıdan Manuel mastering'i aç.",
+      "Stüdyoyu açtığın anda kendiliğinden olur: önce yapay zekâ oda yankısını, arka plan gürültüsünü ve mikrofona sızan müziği temizler. Ardından motorumuz şarkıyı analiz eder — tonunu, temposunu ve sesinin tüm frekanslarda müzikle nasıl durduğunu — ve gerçekte bulduğuna göre master eder: denge, netlik, ritme göre ayarlı reverb, şarkının gamına göre perde düzeltme ve yayına hazır son seviye. Her şeyi kendin ince ayarlamak için aşağıdan Manuel mastering'i aç.",
     cleanupStart: "Parçamı temizle ve master et",
     cleanupFailed:
       "Replicate'teki yapay zekâ temizleme başarısız oldu — hiçbir şey değişmedi. Tekrar dene.",

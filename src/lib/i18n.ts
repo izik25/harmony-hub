@@ -319,7 +319,7 @@ const en = {
     nothingToPublish: "Nothing to publish.",
     cleanupTitle: "AI Vocal Cleanup & Mastering",
     cleanupDesc:
-      "One tap does it all: first AI removes the room echo, background noise and any music that leaked into your mic. Then our engine analyzes the song — its key, tempo, and how your voice sits against the music across the spectrum — and masters it by what it actually found: balance, presence, reverb timed to the beat, pitch toward the song's scale, and a finished, release-ready level. Open Manual Mastering below to fine-tune anything yourself.",
+      "Happens on its own as soon as you open Studio: first AI removes the room echo, background noise and any music that leaked into your mic. Then our engine analyzes the song — its key, tempo, and how your voice sits against the music across the spectrum — and masters it by what it actually found: balance, presence, reverb timed to the beat, pitch toward the song's scale, and a finished, release-ready level. Open Manual Mastering below to fine-tune anything yourself.",
     cleanupStart: "Clean up & master my track",
     cleanupFailed: "The AI cleanup failed on Replicate — nothing was changed. Try again.",
     cleanupReady: "Ready — cleaned, balanced and mastered.",
@@ -1207,7 +1207,7 @@ const he = {
     nothingToPublish: "אין מה לפרסם.",
     cleanupTitle: "ניקוי קול ומאסטרינג AI",
     cleanupDesc:
-      "לחיצה אחת עושה הכול: קודם ה-AI מסיר את ההד של החדר, רעשי רקע ומוזיקה שזלגה למיקרופון. אחר כך המנוע שלנו מנתח את השיר — הסולם, הקצב, ואיך הקול שלך יושב מול המוזיקה לאורך כל הספקטרום — ועושה מאסטרינג לפי מה שהוא באמת מצא: איזון, נוכחות, ריוורב שמתוזמן לקצב, תיקון גובה לפי הסולם של השיר, ועוצמה של טראק מוגמר ומוכן לפרסום. פתח מאסטרינג ידני למטה כדי לדייק כל דבר בעצמך.",
+      "קורה לבד ברגע שנכנסים לאולפן: קודם ה-AI מסיר את ההד של החדר, רעשי רקע ומוזיקה שזלגה למיקרופון. אחר כך המנוע שלנו מנתח את השיר — הסולם, הקצב, ואיך הקול שלך יושב מול המוזיקה לאורך כל הספקטרום — ועושה מאסטרינג לפי מה שהוא באמת מצא: איזון, נוכחות, ריוורב שמתוזמן לקצב, תיקון גובה לפי הסולם של השיר, ועוצמה של טראק מוגמר ומוכן לפרסום. פתח מאסטרינג ידני למטה כדי לדייק כל דבר בעצמך.",
     cleanupStart: "נקה ועשה מאסטרינג",
     cleanupFailed: "ניקוי ה-AI נכשל ב-Replicate — שום דבר לא השתנה. נסה שוב.",
     cleanupReady: "מוכן — נוקה, אוזן ועבר מאסטרינג.",
@@ -2090,7 +2090,7 @@ const ar = {
     nothingToPublish: "لا يوجد شيء لنشره.",
     cleanupTitle: "تنظيف الصوت وماسترينج AI",
     cleanupDesc:
-      "لمسة واحدة تقوم بكل شيء: أولاً يزيل الذكاء الاصطناعي صدى الغرفة وضوضاء الخلفية وأي موسيقى تسرّبت إلى الميكروفون. ثم يحلّل محرّكنا الأغنية — مقامها وإيقاعها وكيف يجلس صوتك أمام الموسيقى عبر الطيف كله — ويعمل الماسترينج بناءً على ما وجده فعلاً: التوازن، الحضور، صدى متزامن مع الإيقاع، تصحيح الطبقة حسب سلّم الأغنية، ومستوى مقطع نهائي جاهز للنشر. افتح الماسترينج اليدوي أدناه لضبط أي شيء بنفسك.",
+      "يحدث تلقائياً بمجرد فتح الاستوديو: أولاً يزيل الذكاء الاصطناعي صدى الغرفة وضوضاء الخلفية وأي موسيقى تسرّبت إلى الميكروفون. ثم يحلّل محرّكنا الأغنية — مقامها وإيقاعها وكيف يجلس صوتك أمام الموسيقى عبر الطيف كله — ويعمل الماسترينج بناءً على ما وجده فعلاً: التوازن، الحضور، صدى متزامن مع الإيقاع، تصحيح الطبقة حسب سلّم الأغنية، ومستوى مقطع نهائي جاهز للنشر. افتح الماسترينج اليدوي أدناه لضبط أي شيء بنفسك.",
     cleanupStart: "نظّف واعمل ماسترينج",
     cleanupFailed: "فشل تنظيف الذكاء الاصطناعي على Replicate — لم يتغيّر شيء. حاول مرة أخرى.",
     cleanupReady: "جاهز — تم التنظيف والموازنة والماسترينج.",

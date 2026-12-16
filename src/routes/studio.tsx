@@ -1048,6 +1048,23 @@ function StudioPage() {
       void applyMaster({ announce: true });
     }
   };
+  // A sung take is cleaned and mastered as soon as Studio opens: the finished sound is the
+  // product, and nobody should have to find a button to hear it. Waits for the raw take to load
+  // (ready), because that load masters the raw take whenever a cleanup is pending, and starting
+  // the cleanup earlier would master it twice. Runs once per raw take. A Fix a Section save
+  // replaces the raw take and clears the clean one, so it runs again; a failed or unconfigured
+  // cleanup stays on screen and is not retried in a loop. Uploads (no raw take) are left as they
+  // are, because they may already be a produced mix.
+  const autoCleanupForRef = useRef<string | null>(null);
+  useEffect(() => {
+    const raw = draft?.rawVocalUrl;
+    if (!raw || !ready || cleanVocalUrl || autoCleanupForRef.current === raw) return;
+    if (cleanupStatus.data?.status !== "idle" || cleanupMutation.isPending) return;
+    autoCleanupForRef.current = raw;
+    setAwaitingMaster(true);
+    cleanupMutation.mutate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft?.rawVocalUrl, ready, cleanVocalUrl, cleanupStatus.data?.status]);
   const cleaningNow = cleanupMutation.isPending || cleanupState === "processing";
   const aiMasterBusy =
     awaitingMaster ||
@@ -1333,7 +1350,9 @@ function StudioPage() {
                       {masterReport.map((line) => (
                         <li key={line} className="flex gap-2">
                           <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
-                          <span>{line}</span>
+                          <span>
+                            <NumbersLtr text={line} />
+                          </span>
                         </li>
                       ))}
                     </ul>
@@ -1562,6 +1581,30 @@ function StudioPage() {
   );
 }
 
+// A number with its sign, range and unit ("-26.1 LUFS", "3.5:1", "20%-60%", "+1.6dB"). A sign
+// right after a letter is a Hebrew prefix's hyphen ("ל-82 BPM"), not a minus, so it stays out.
+const LTR_NUMBER =
+  /(?:(?<!\p{L})[-−+])?\d[\d.,:]*(?:%?\s?[-–]\s?\d[\d.,:]*)?(?:\s?(?:kHz|Hz|dB|LUFS|LU|ms|BPM|%))?/gu;
+/** A mastering report line with each number in its own left-to-right span. Inside a Hebrew or
+ * Arabic sentence the bidi algorithm otherwise moves the minus sign and the unit to the wrong side
+ * ("LUFS 26.1-" for −26.1 LUFS). Spans rather than the U+2066/U+2069 isolate characters, which
+ * some fonts draw as a visible dash. In a left-to-right language it changes nothing. */
+function NumbersLtr({ text }: { text: string }) {
+  const parts: React.ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(LTR_NUMBER)) {
+    parts.push(text.slice(last, m.index));
+    parts.push(
+      <bdi key={m.index} dir="ltr">
+        {m[0]}
+      </bdi>,
+    );
+    last = m.index + m[0].length;
+  }
+  parts.push(text.slice(last));
+  return <>{parts}</>;
+}
+
 function Slider({
   label,
   v,
@@ -1583,7 +1626,9 @@ function Slider({
     <div className="mb-2">
       <div className="flex justify-between text-xs">
         <span>{label}</span>
-        <span className="font-mono tabular-nums text-accent">
+        {/* ltr: in Hebrew and Arabic the unit and minus sign otherwise land on the wrong side
+            ("Hz 140", "dB 0.2-"). */}
+        <span dir="ltr" className="font-mono tabular-nums text-accent">
           {v}
           {suffix}
         </span>

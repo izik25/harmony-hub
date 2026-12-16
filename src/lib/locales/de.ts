@@ -279,7 +279,7 @@ export const de = {
     nothingToPublish: "Nichts zu veröffentlichen.",
     cleanupTitle: "KI-Gesangsbereinigung & Mastering",
     cleanupDesc:
-      "Ein Tipp erledigt alles: Zuerst entfernt die KI Raumhall, Hintergrundrauschen und jede Musik, die ins Mikrofon gelangt ist. Dann analysiert unsere Engine den Song – Tonart, Tempo und wie deine Stimme über das ganze Spektrum zur Musik steht – und mastert ihn nach dem, was sie tatsächlich gefunden hat: Balance, Präsenz, taktgenauer Hall, Intonation zur Tonleiter des Songs und ein fertiger, veröffentlichungsreifer Pegel. Öffne unten das Manuelle Mastering, um alles selbst feinzujustieren.",
+      "Passiert von selbst, sobald du das Studio öffnest: Zuerst entfernt die KI Raumhall, Hintergrundrauschen und jede Musik, die ins Mikrofon gelangt ist. Dann analysiert unsere Engine den Song – Tonart, Tempo und wie deine Stimme über das ganze Spektrum zur Musik steht – und mastert ihn nach dem, was sie tatsächlich gefunden hat: Balance, Präsenz, taktgenauer Hall, Intonation zur Tonleiter des Songs und ein fertiger, veröffentlichungsreifer Pegel. Öffne unten das Manuelle Mastering, um alles selbst feinzujustieren.",
     cleanupStart: "Meinen Track bereinigen & mastern",
     cleanupFailed:
       "Die KI-Bereinigung ist auf Replicate fehlgeschlagen – nichts wurde geändert. Versuch es erneut.",
