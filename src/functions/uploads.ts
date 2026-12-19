@@ -10,6 +10,8 @@ const ALLOWED_EXT = new Set([
   "webm",
   "ogg",
   "m4a",
+  "aac",
+  "flac",
   "mp4",
   "mov",
   "jpg",

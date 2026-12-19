@@ -10,6 +10,7 @@ import {
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 import type { SongScale } from "../lib/song-scale";
+import type { VocalLayer } from "../lib/vocal-layer-types";
 
 export const users = pgTable("users", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -77,6 +78,10 @@ export const posts = pgTable("posts", {
   // this whenever there's no backing-track bleed in the take to measure it from directly, which is
   // every headphone take. Milliseconds; 0 for takes from before this was measured.
   recordLatencyMs: integer("record_latency_ms").notNull().default(0),
+  // The key change (semitones) the backing was played at while this take was sung — the record
+  // page's pitch control, or 0. Studio plays the backing at this key too, or the vocal and the
+  // music would be in different keys.
+  backingPitchSemitones: integer("backing_pitch_semitones").notNull().default(0),
   // Which curated karaoke track this take was recorded over, if any — lets the feed link a post
   // back to that track's "sound page" (usage count + every other video recorded over it), the same
   // way TikTok links a post to the sound it used. Null for original songs, plain uploads, and any
@@ -84,6 +89,19 @@ export const posts = pgTable("posts", {
   karaokeTrackId: uuid("karaoke_track_id").references(() => karaokeTracks.id, {
     onDelete: "set null",
   }),
+  // Extra vocal recordings stacked over the take in Studio — doubles, harmonies, ad-libs (see
+  // vocal-layer-types.ts). Raw, each on the take's timeline; Studio processes and mixes them in,
+  // and publish renders them into audioUrl with everything else.
+  vocalLayers: jsonb("vocal_layers").$type<VocalLayer[]>().notNull().default([]),
+  // The creative sound the take is finished in (vocal-styles.ts) — Studio's mastering leans its
+  // result this way. Starts as "hardtune" for a take sung with the live Hard Tune effect on.
+  vocalStyle: text("vocal_style").notNull().default("natural"),
+  // Studio's hand edits to the take's timing (take-edit.ts): the voice nudged against the music
+  // (ms, positive = later), and where the finished song starts and ends (ms; end 0 = the take's
+  // end). Applied at playback and render — the take itself is never cut.
+  vocalOffsetMs: integer("vocal_offset_ms").notNull().default(0),
+  trimStartMs: integer("trim_start_ms").notNull().default(0),
+  trimEndMs: integer("trim_end_ms").notNull().default(0),
   coverUrl: text("cover_url").notNull().default(""),
   // A self-recorded (webcam + karaoke) or manually-uploaded performance video. When set, this is
   // what plays in the feed for this post instead of audioUrl + coverUrl — see FeedItem in
@@ -106,6 +124,25 @@ export const posts = pgTable("posts", {
   // watchRatioSum / viewsCount is the post's average completion — a quality signal for ranking.
   viewsCount: integer("views_count").notNull().default(0),
   watchRatioSum: real("watch_ratio_sum").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// "Remove the vocals" (functions/vocal-remover.ts): a song the user picked, its vocals taken out
+// by a stem-separation model on Replicate, kept so the instrumental can be sung over again without
+// paying for the separation twice. The song itself is deleted once the instrumental is stored.
+export const instrumentals = pgTable("instrumentals", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  userId: uuid("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  title: text("title").notNull(),
+  /** The uploaded song, until the instrumental is stored; then "". */
+  sourceUrl: text("source_url").notNull().default(""),
+  /** The Replicate prediction id while it runs. */
+  job: text("job").notNull().default(""),
+  status: text("status").notNull().default("processing"), // processing | done | failed
+  instrumentalUrl: text("instrumental_url").notNull().default(""),
+  durationSeconds: integer("duration_seconds").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

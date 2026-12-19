@@ -12,12 +12,15 @@ export function Segmented<T extends string>({
   options,
   className,
   ariaLabel,
+  compact,
 }: {
   value: T;
   onChange: (value: T) => void;
   options: Array<{ value: T; label: string }>;
   className?: string;
   ariaLabel?: string;
+  /** Tighter padding and smaller labels, for four or more options in a phone-width card. */
+  compact?: boolean;
 }) {
   const layoutId = useId();
   return (
@@ -39,7 +42,8 @@ export function Segmented<T extends string>({
             aria-selected={active}
             onClick={() => onChange(opt.value)}
             className={cn(
-              "relative h-10 rounded-lg px-3 text-sm font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+              "relative h-10 rounded-lg font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+              compact ? "px-1 text-xs leading-tight" : "px-3 text-sm",
               active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
             )}
           >

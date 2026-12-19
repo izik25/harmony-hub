@@ -14,6 +14,7 @@ import {
   Pause,
   Loader2,
   Headphones,
+  AudioLines,
   Scissors,
   ArrowLeft,
   User,
@@ -36,6 +37,8 @@ import { AppShell } from "@/components/AppShell";
 import { TopBar } from "@/components/TopBar";
 import { LogoPulse } from "@/components/LogoPulse";
 import { LevelMeter } from "@/components/LevelMeter";
+import { BeatDoor, BeatStage, type PickedBeat } from "@/components/BeatImport";
+import { VocalRemoverDoor } from "@/components/VocalRemover";
 import { KaraokeLanguageTabs } from "@/components/KaraokeLanguageTabs";
 import { useKaraokeLanguage } from "@/hooks/use-karaoke-language";
 import { BackgroundPicker } from "@/components/BackgroundPicker";
@@ -58,7 +61,13 @@ import { Button } from "@/components/ui/button";
 import { smartUploadMedia } from "@/lib/blob-upload";
 import { createDraft } from "@/functions/posts";
 import { listGiftCatalog, buyFilterForSelf } from "@/functions/wallet";
-import { listKaraokeArtists, listKaraokeTracks, getKaraokeTrack } from "@/functions/karaoke";
+import {
+  listKaraokeArtists,
+  listKaraokeTracks,
+  getKaraokeTrack,
+  getKaraokeTrackScale,
+} from "@/functions/karaoke";
+import { LiveFxPicker, useLiveFxPreference } from "@/components/LiveFxPicker";
 import { prefetchMedia, rememberMedia } from "@/lib/media-cache";
 import { commitCheckpoint, trimCheckpoint } from "@/lib/audio-splice";
 import * as videoSplice from "@/lib/video-splice";
@@ -71,7 +80,8 @@ import {
   type VirtualBackgroundComposer,
 } from "@/lib/virtual-background";
 import { findHeadphones } from "@/lib/audio-output";
-import { createMonitorVoice } from "@/lib/mic-noise-gate";
+import { startLiveMonitor, type LiveMonitor } from "@/lib/live-monitor";
+import { liveTuningAt, type LiveFxId, type LiveTuning } from "@/lib/live-voice-fx";
 import { outputLatencySeconds } from "@/lib/vocal-chain";
 
 export const Route = createFileRoute("/record")({
@@ -86,42 +96,11 @@ export const Route = createFileRoute("/record")({
 
 type KaraokeTrack = Awaited<ReturnType<typeof listKaraokeTracks>>[number];
 type KaraokeArtist = Awaited<ReturnType<typeof listKaraokeArtists>>[number];
+/** What the stage plays: a karaoke track, or a beat of the singer's own (BeatImport.tsx) dressed
+ * the same way — its videoUrl the local file until it's uploaded. */
+type StageTrack = Pick<KaraokeTrack, "id" | "title" | "artist" | "videoUrl">;
 
 const BAR_COUNT = 48;
-// How loud the monitor feeds your voice into the headphones. Fixed, with no settings to dial in:
-// the monitor just works as soon as headphones are on. A version that added +10dB of makeup gain
-// on top of this distorted and brought the room's hiss up with the voice, and 0.55 on the raw
-// (unprocessed) mic was still too loud in the ears — so was 0.4.
-const MONITOR_GAIN = 0.28;
-// Ceiling for the monitor's soft limiter (see monitorLimiterCurve): below this the voice passes
-// untouched, above it a shout or a plosive is rounded off instead of blasting the headphones.
-const MONITOR_CEILING = 0.35;
-// Below this RMS the singer is between phrases — the moment the monitor can swap in a fresh mic
-// source (see the monitor effect) without it being heard.
-const MONITOR_QUIET_RMS = 0.012;
-
-/**
- * A WaveShaper curve that's a straight line (no change at all) up to half the ceiling, then bends
- * smoothly into MONITOR_CEILING. A WaveShaperNode with no oversampling is a per-sample lookup —
- * no lookahead and no buffering, unlike DynamicsCompressorNode, which delays the signal by ~6ms
- * to see peaks coming — so it caps the monitor's loudness without adding any delay.
- */
-function monitorLimiterCurve(): Float32Array<ArrayBuffer> {
-  const knee = MONITOR_CEILING / 2;
-  const n = 2049;
-  const curve = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const x = (i / (n - 1)) * 2 - 1;
-    const a = Math.abs(x);
-    const y =
-      a <= knee
-        ? a
-        : knee + (MONITOR_CEILING - knee) * Math.tanh((a - knee) / (MONITOR_CEILING - knee));
-    curve[i] = Math.sign(x) * y;
-  }
-  return curve;
-}
-
 // Legacy Chromium-only constraint names ("goog*") aren't in the standard MediaTrackConstraints
 // type, but are still honored today — and the plain boolean flags alone don't switch off every
 // stage of Chromium's voice processing, so both are set.
@@ -230,7 +209,7 @@ function measureRecordLatency(
   return () => clearInterval(timer);
 }
 
-function useMicLevels(active: boolean, monitor: boolean) {
+function useMicLevels(active: boolean, monitor: boolean, fx: LiveFxId, tuning: LiveTuning | null) {
   const [levels, setLevels] = useState<number[]>(() => Array(BAR_COUNT).fill(6));
   const analyserRef = useRef<AnalyserNode | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -239,7 +218,12 @@ function useMicLevels(active: boolean, monitor: boolean) {
   // (iOS: "interrupted") a page's AudioContexts while it's backgrounded, and one left suspended
   // stops the level meter and the monitor after resuming a paused take.
   const ctxRef = useRef<AudioContext | null>(null);
-  const monitorCtxRef = useRef<AudioContext | null>(null);
+  const monitorRef = useRef<LiveMonitor | null>(null);
+  // Read when the monitor (re)starts; live changes go straight to it (effects below).
+  const fxRef = useRef(fx);
+  fxRef.current = fx;
+  const tuningRef = useRef(tuning);
+  tuningRef.current = tuning;
   // Bumped whenever the OS kills a mic track out from under us (app backgrounded mid-pause, an
   // incoming call) so both captures below reopen instead of a resumed take recording a dead track.
   const [restartKey, setRestartKey] = useState(0);
@@ -313,148 +297,13 @@ function useMicLevels(active: boolean, monitor: boolean) {
   // takes) independently of whether the monitor was even audible. A second, unrelated capture
   // can't do that — whatever happens to it has no path back into the track being recorded.
   //
-  // The monitor is rendered through a raw Web Audio graph (source -> gain -> ctx.destination)
-  // rather than an <audio> element. HTMLMediaElement playback runs through a separate, much more
-  // heavily buffered rendering pipeline (built for smooth *network* playback), which is where most
-  // of "hearing myself a beat late" was actually coming from — MONITOR_CONSTRAINTS' `latency: 0`
-  // only shortens the *capture* side. `latencyHint: 0` asks the output side for the shortest
-  // buffer it can manage too, so both ends of the loop are tuned for immediacy.
-  //
-  // Why the delay used to *grow*: Chrome hands mic audio to Web Audio through a FIFO inside each
-  // MediaStreamAudioSourceNode, and that FIFO only ever drops on overflow — it never drains a
-  // backlog. Any hiccup (the context starting after the mic already runs, the video seek and
-  // recorder start on tapping record, the background segmenter loading the CPU) stalls the render
-  // thread for a moment, the mic keeps pushing, and from then on the voice plays back late by
-  // that backlog for the rest of the session. A fresh source node starts with an empty FIFO, so
-  // the monitor keeps swapping one in — crossfaded over 8ms, only while the singer is quiet
-  // between phrases — which throws any backlog away the moment it's safe to. And if the output
-  // side's own buffer grows after underruns (AAudio enlarges it and never shrinks it back), the
-  // whole context is rebuilt.
+  // The monitor itself — its low-latency context, backlog draining and voice effects — lives in
+  // live-monitor.ts, shared with Studio's vocal-layer recorder.
   useEffect(() => {
     if (!active || !monitor) return;
     let cancelled = false;
     let monitorStream: MediaStream | undefined;
-    let ctx: AudioContext | undefined;
-    let watch: ReturnType<typeof setInterval> | undefined;
-
-    const build = (stream: MediaStream) => {
-      // `latencyHint: "interactive"` is a broadly-safe preset the browser picks to cover any
-      // kind of app; passing an explicit `0` instead is the spec's own escape hatch for exactly
-      // this case — it asks the platform for the smallest render buffer it's actually willing
-      // to hand a page, not a generic safety margin, and on Chrome/Android in particular that's
-      // a materially smaller buffer than "interactive" lands on.
-      //
-      // No explicit sampleRate either: the context then runs at the native rate of the device it
-      // plays through. An earlier version matched the context to the mic track's rate instead,
-      // which moved the resample to the output side wherever the two differ — and on Android a
-      // stream that isn't at the device's native rate can't use the low-latency fast-mixer path
-      // at all, which costs far more than the few-sample converter Web Audio runs on the input
-      // side instead.
-      //
-      // Deliberately no sinkId/setSinkId: the output stays on the system's default media route,
-      // which already is the plugged-in headphones. The named devices Chrome for Android lists
-      // ("Wired headset", "Bluetooth", ...) are its *call* routes; pinning the monitor to one
-      // (tried twice) didn't shorten the delay at all, and put playback on the phone-call path —
-      // call volume, voice processing, and narrowband SCO audio on Bluetooth.
-      if (watch) clearInterval(watch);
-      ctx?.close().catch(() => {});
-      const c = new AudioContext({ latencyHint: 0 });
-      ctx = c;
-      monitorCtxRef.current = c;
-      c.resume().catch(() => {});
-      // [fresh mic source -> 8ms fade] -> rumble cut -> volume -> soft limiter -> headphones.
-      // Every node here works sample by sample with no buffering of its own (the highpass is a
-      // plain IIR biquad), so none of it adds delay. The highpass at 100Hz takes out handling
-      // thumps, breath pops and room rumble — the low noise that was loud in the ears — and
-      // leaves the voice itself alone.
-      const rumble = c.createBiquadFilter();
-      rumble.type = "highpass";
-      rumble.frequency.value = 100;
-      rumble.Q.value = 0.7;
-      const gain = c.createGain();
-      gain.gain.value = MONITOR_GAIN;
-      const limiter = c.createWaveShaper();
-      limiter.curve = monitorLimiterCurve();
-      limiter.oversample = "none";
-      rumble.connect(gain).connect(limiter).connect(c.destination);
-      // The noise cleanup that costs no delay: the soft expander + gentle compressor in
-      // mic-noise-gate.ts, spliced in between the rumble cut and the volume once its AudioWorklet
-      // has loaded (the monitor plays unprocessed until then, and stays that way if it can't).
-      // The browser's own noise suppressor — the other way this monitor has been cleaned up —
-      // buffers in 10ms frames and was what put the voice behind the beat; this runs sample by
-      // sample inside the same render block as everything else, so it adds nothing to the
-      // delay. It eases the room ~12dB down only between phrases and never cuts into a word.
-      createMonitorVoice(c, rumble).then((voice) => {
-        if (cancelled || ctx !== c || voice.node === rumble) {
-          voice.dispose();
-          return;
-        }
-        rumble.disconnect(gain);
-        voice.node.connect(gain);
-      });
-      const meter = c.createAnalyser();
-      meter.fftSize = 512;
-      const buf = new Float32Array(meter.fftSize);
-
-      let current: { src: MediaStreamAudioSourceNode; fade: GainNode } | undefined;
-      const swapSource = () => {
-        const src = c.createMediaStreamSource(stream);
-        const fade = c.createGain();
-        const t = c.currentTime;
-        fade.gain.setValueAtTime(current ? 0 : 1, t);
-        if (current) fade.gain.linearRampToValueAtTime(1, t + 0.008);
-        src.connect(fade).connect(rumble);
-        src.connect(meter);
-        const old = current;
-        current = { src, fade };
-        if (old) {
-          old.fade.gain.setValueAtTime(1, t);
-          old.fade.gain.linearRampToValueAtTime(0, t + 0.008);
-          setTimeout(() => {
-            old.src.disconnect();
-            old.fade.disconnect();
-          }, 60);
-        }
-      };
-      swapSource();
-
-      // Lowest output latency this context has reported; growth past it means the platform
-      // enlarged the output buffer after underruns.
-      let bestOut = Infinity;
-      let grownChecks = 0;
-      let quietMs = 0;
-      let lastSwap = performance.now();
-      let swappedSinceRunning = false;
-      // A rebuild at most every 10s, so a jittery latency estimate can't keep tearing it down.
-      const builtAt = performance.now();
-      watch = setInterval(() => {
-        if (cancelled || c.state !== "running") return;
-        // The first source was created before the context was running, so its FIFO may have
-        // filled while nothing pulled — swap it out as soon as the output is actually playing.
-        if (!swappedSinceRunning) {
-          swappedSinceRunning = true;
-          swapSource();
-          lastSwap = performance.now();
-          return;
-        }
-        meter.getFloatTimeDomainData(buf);
-        let sum = 0;
-        for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
-        quietMs = Math.sqrt(sum / buf.length) < MONITOR_QUIET_RMS ? quietMs + 100 : 0;
-        const now = performance.now();
-        if (quietMs >= 200 && now - lastSwap > 1500) {
-          swapSource();
-          lastSwap = now;
-        }
-        const out = c.baseLatency + (c.outputLatency || 0);
-        if (out > 0) {
-          bestOut = Math.min(bestOut, out);
-          grownChecks = out > bestOut + 0.012 ? grownChecks + 1 : 0;
-          // Rebuild only while quiet, too — a fresh context costs ~100ms of silence to start.
-          if (grownChecks >= 5 && quietMs >= 200 && now - builtAt > 10000) build(stream);
-        }
-      }, 100);
-    };
+    let handle: LiveMonitor | undefined;
 
     (async () => {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: MONITOR_CONSTRAINTS });
@@ -466,7 +315,11 @@ function useMicLevels(active: boolean, monitor: boolean) {
       stream.getAudioTracks()[0]?.addEventListener("ended", () => {
         if (!cancelled) setRestartKey((k) => k + 1);
       });
-      build(stream);
+      handle = startLiveMonitor(stream, {
+        fx: fxRef.current,
+        tuning: tuningRef.current ?? undefined,
+      });
+      monitorRef.current = handle;
       // The mic permission just granted above is what makes real device labels available. Not
       // awaited, so the hint never holds up the monitor itself.
       findHeadphones().then((headphone) => {
@@ -478,16 +331,22 @@ function useMicLevels(active: boolean, monitor: boolean) {
 
     return () => {
       cancelled = true;
-      if (watch) clearInterval(watch);
-      monitorCtxRef.current = null;
-      ctx?.close().catch(() => {});
+      if (monitorRef.current === handle) monitorRef.current = null;
+      handle?.dispose();
       monitorStream?.getTracks().forEach((t) => t.stop());
     };
   }, [active, monitor, restartKey]);
 
+  useEffect(() => {
+    monitorRef.current?.setFx(fx);
+  }, [fx]);
+  useEffect(() => {
+    if (tuning) monitorRef.current?.setTuning(tuning);
+  }, [tuning]);
+
   const resumeAudio = () => {
     ctxRef.current?.resume().catch(() => {});
-    monitorCtxRef.current?.resume().catch(() => {});
+    monitorRef.current?.resume();
   };
 
   return {
@@ -768,7 +627,35 @@ function RecordPage() {
   // that entire window instead, so it appears with zero perceived delay.
   const [finishing, setFinishing] = useState(false);
   const [karaokeOpen, setKaraokeOpen] = useState(false);
-  const [selectedTrack, setSelectedTrack] = useState<KaraokeTrack | null>(null);
+  const [selectedTrack, setSelectedTrack] = useState<StageTrack | null>(null);
+  // Set when the stage is playing the singer's own beat rather than a karaoke track. It's uploaded
+  // as soon as it's picked, alongside the take, so finishing doesn't wait on it; a failed upload
+  // is tried again when the take is saved.
+  const [beat, setBeat] = useState<PickedBeat | null>(null);
+  const beatUploadRef = useRef<Promise<string> | null>(null);
+  useEffect(() => {
+    if (!beat?.file) return;
+    const url = beat.url;
+    return () => URL.revokeObjectURL(url);
+  }, [beat]);
+  const uploadBeat = (picked: PickedBeat) => {
+    const file = picked.file;
+    // An instrumental from the vocal remover is already in storage.
+    if (!file) {
+      beatUploadRef.current = Promise.resolve(picked.url);
+      return beatUploadRef.current;
+    }
+    const pending = smartUploadMedia(file, `beat-${Date.now()}.${picked.ext}`).then(({ url }) => {
+      // Studio opens on this backing — hand it the bytes instead of downloading them back.
+      rememberMedia(url, file);
+      return url;
+    });
+    beatUploadRef.current = pending;
+    pending.catch(() => {
+      if (beatUploadRef.current === pending) beatUploadRef.current = null;
+    });
+    return pending;
+  };
   // A track that's been picked (from the browser, or a "Use this sound" deep link) but hasn't
   // been confirmed into `selectedTrack` yet — while this is set, KaraokeSegmentPicker shows
   // instead of the full recording stage, so every path into a song stops at "whole song or just a
@@ -841,7 +728,7 @@ function RecordPage() {
   // take starts so it never sits over the lyrics while singing.
   const [selfieExpanded, setSelfieExpanded] = useState(false);
   const [openPanel, setOpenPanel] = useState<
-    "background" | "filters" | "pitch" | "looks" | "overlay" | null
+    "background" | "filters" | "pitch" | "looks" | "overlay" | "voice" | null
   >(null);
   // Manual key change for the backing track (± semitones), set live from the pitch rail control
   // below. Real pitch shifting, not a playbackRate trick — see pitchGraphRef/applyLivePitch: a
@@ -917,9 +804,35 @@ function RecordPage() {
   // Hearing yourself only ever runs through headphones — out of a phone speaker it just feeds
   // back into the mic — so without them it stays off and its rail button isn't shown at all.
   const [headphonesOn, setHeadphonesOn] = useState(false);
+  // What the singer hears on top of their own voice (live-voice-fx.ts) — tuned toward the notes
+  // of the playback at the point it's at, moved by the live key change.
+  const [liveFx, setLiveFx] = useLiveFxPreference();
+  const [liveTuning, setLiveTuning] = useState<LiveTuning | null>(null);
+  const { data: trackScale } = useQuery({
+    queryKey: ["trackScale", selectedTrack?.id],
+    queryFn: () => getKaraokeTrackScale({ data: { id: selectedTrack!.id } }),
+    enabled: !!selectedTrack && !beat,
+    staleTime: Infinity,
+  });
+  const monitorActive = phase === "recording" || phase === "paused" || countdown !== null;
+  const monitorOn = monitorEnabled && headphonesOn;
+  useEffect(() => {
+    if (!monitorActive || !monitorOn) return;
+    const update = () => {
+      const next = liveTuningAt(trackScale, videoRef.current?.currentTime ?? 0, pitchSemitones);
+      setLiveTuning((prev) =>
+        prev && prev.a4 === next.a4 && prev.pcs?.join() === next.pcs?.join() ? prev : next,
+      );
+    };
+    update();
+    const id = window.setInterval(update, 400);
+    return () => window.clearInterval(id);
+  }, [monitorActive, monitorOn, trackScale, pitchSemitones]);
   const { stream, resumeAudio, micOpen } = useMicLevels(
-    phase === "recording" || phase === "paused" || countdown !== null,
-    monitorEnabled && headphonesOn,
+    monitorActive,
+    monitorOn,
+    liveFx,
+    liveTuning,
   );
 
   // Remember the monitor preference across visits, same as any other studio setting — but only
@@ -1132,7 +1045,7 @@ function RecordPage() {
     mutationFn: async (rawBlob: Blob) => {
       // Studio needs the whole backing track first thing; start pulling it now, alongside the
       // upload, instead of after Studio opens.
-      if (selectedTrack?.videoUrl) prefetchMedia(selectedTrack.videoUrl);
+      if (selectedTrack?.videoUrl && !beat) prefetchMedia(selectedTrack.videoUrl);
       // rawBlob is WAV whenever an audio-only take went through a rewind/cut checkpoint (see
       // audio-splice.ts), a video file for a camera take, and plain WebM otherwise — name it to
       // match what it actually is. A camera take's video track rides along; Studio and
@@ -1142,7 +1055,10 @@ function RecordPage() {
         : rawBlob.type.includes("mp4")
           ? "mp4"
           : "webm";
-      const raw = await smartUploadMedia(rawBlob, `recording-raw-${Date.now()}.${rawExt}`);
+      const [raw, beatUrl] = await Promise.all([
+        smartUploadMedia(rawBlob, `recording-raw-${Date.now()}.${rawExt}`),
+        beat ? (beatUploadRef.current ?? uploadBeat(beat)) : undefined,
+      ]);
       // Studio opens on this same take — hand it the bytes so it doesn't download them again.
       rememberMedia(raw.url, rawBlob);
       return createDraft({
@@ -1150,10 +1066,16 @@ function RecordPage() {
           audioUrl: raw.url,
           rawVocalUrl: raw.url,
           videoUrl: cameraEnabled ? raw.url : undefined,
-          backingTrackUrl: selectedTrack?.videoUrl,
+          backingTrackUrl: beat ? beatUrl : selectedTrack?.videoUrl,
           backingStartOffsetSeconds: segmentStart,
           recordLatencyMs: Math.round(recordLatencyRef.current * 1000),
-          karaokeTrackId: selectedTrack?.id,
+          // Studio plays the backing in the key it was sung over (dropped by mistake 2026-12-06,
+          // which left every key-changed take clashing with its backing in Studio).
+          backingPitchSemitones: pitchSemitones,
+          // Sung into the live Hard Tune: that's the sound the singer chose, so Studio finishes the
+          // take in it too (they can switch styles there).
+          vocalStyle: monitorOn && liveFx === "hard" ? "hardtune" : undefined,
+          karaokeTrackId: beat ? undefined : selectedTrack?.id,
           title: selectedTrack
             ? [selectedTrack.artist, selectedTrack.title].filter(Boolean).join(" — ")
             : undefined,
@@ -1563,6 +1485,8 @@ function RecordPage() {
     dismissSaveError();
     setCountdown(null);
     setSelectedTrack(null);
+    setBeat(null);
+    beatUploadRef.current = null;
     setSegmentStart(0);
     setSegmentEnd(null);
     setCameraEnabled(false);
@@ -1574,6 +1498,23 @@ function RecordPage() {
     pitchShiftRef.current = null;
     videoSourceRef.current = null;
     setPitchSemitones(0);
+  };
+
+  // A beat of your own goes straight onto the stage, the whole of it — "whole song or a part?" is
+  // about a karaoke track's intro and a favourite chorus, not an instrumental you chose yourself.
+  const startBeat = (picked: PickedBeat) => {
+    setBeat(picked);
+    uploadBeat(picked).catch(() => {}); // retried on save
+    setSegmentStart(0);
+    setSegmentEnd(null);
+    setSelectedTrack({
+      id: `beat-${Date.now()}`,
+      title: picked.title,
+      artist: "",
+      videoUrl: picked.url,
+    });
+    setCameraEnabled(true);
+    if (!headphonesOn) toast.info(t("record.headphonesHint"));
   };
 
   // Tapping the background/filters rail icon while the camera's still off turns it on for you
@@ -1618,12 +1559,17 @@ function RecordPage() {
               above/below on a portrait screen; BlurredVideoBackdrop fills that space with a
               softened, scaled-up copy of the same live video (sampled from this exact element, so
               it can never drift out of sync) instead of leaving it flat black. */}
-          <BlurredVideoBackdrop videoRef={videoRef} />
+          {beat ? (
+            <BeatStage live={phase === "recording"} />
+          ) : (
+            <BlurredVideoBackdrop videoRef={videoRef} />
+          )}
           <video
             key={selectedTrack.id}
             ref={videoRef}
             src={selectedTrack.videoUrl}
-            className="absolute inset-0 h-full w-full object-contain"
+            // A beat is sound only: the same element plays it, with nothing to show.
+            className={beat ? "hidden" : "absolute inset-0 h-full w-full object-contain"}
             playsInline
             preload="auto"
             muted={false}
@@ -1764,6 +1710,16 @@ function RecordPage() {
                 active={monitorEnabled}
               />
             )}
+            {/* The voice effect only exists in the headphones, so it shows with them. Live: it can
+                change mid-take. */}
+            {headphonesOn && (
+              <RailControl
+                icon={<AudioLines className="h-5 w-5" />}
+                label={t("liveFx.label")}
+                onClick={() => setOpenPanel((p) => (p === "voice" ? null : "voice"))}
+                active={openPanel === "voice" || (monitorEnabled && liveFx !== "off")}
+              />
+            )}
             <RailControl
               icon={<ChevronsUpDown className="h-5 w-5" />}
               label={t("record.pitchLabel")}
@@ -1794,6 +1750,16 @@ function RecordPage() {
                       setOpenPanel(null);
                     }}
                     disabled={recording || phase === "paused"}
+                  />
+                ) : openPanel === "voice" ? (
+                  <LiveFxPicker
+                    value={liveFx}
+                    onChange={(id) => {
+                      setLiveFx(id);
+                      // Picking how your voice sounds means wanting to hear it — "Dry" too.
+                      if (!monitorEnabled) toggleMonitor();
+                    }}
+                    variant="glass"
                   />
                 ) : openPanel === "pitch" ? (
                   <PitchTray
@@ -1977,10 +1943,14 @@ function RecordPage() {
             </div>
           </motion.button>
 
+          <BeatDoor onPicked={startBeat} className="mt-3 animate-fade-up stagger-2" />
+
+          <VocalRemoverDoor onReady={startBeat} className="mt-3 animate-fade-up stagger-3" />
+
           <Link
             to="/upload"
             search={{}}
-            className="group mt-3 flex items-center gap-4 rounded-[18px] border border-border px-4 py-3.5 transition-colors hover:bg-card focus-visible:ring-2 focus-visible:ring-ring outline-none animate-fade-up stagger-2"
+            className="group mt-3 flex items-center gap-4 rounded-[18px] border border-border px-4 py-3.5 transition-colors hover:bg-card focus-visible:ring-2 focus-visible:ring-ring outline-none animate-fade-up stagger-4"
           >
             <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-muted text-brand-teal">
               <Upload className="h-5 w-5" />

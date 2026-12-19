@@ -26,7 +26,7 @@ import { AppShell } from "@/components/AppShell";
 import { TopBar } from "@/components/TopBar";
 import { EmptyState } from "@/components/EmptyState";
 import { ScrollSafeRange } from "@/components/ScrollSafeRange";
-import { getDraft, updateDraftAudio } from "@/functions/posts";
+import { getDraft, saveDraftEdit, saveDraftStyle, updateDraftAudio } from "@/functions/posts";
 import { getVocalCleanupStatus, startVocalCleanup } from "@/functions/vocal-cleanup";
 import { smartUploadMedia } from "@/lib/blob-upload";
 import { fetchMedia } from "@/lib/media-cache";
@@ -39,8 +39,10 @@ import {
 import {
   analyzePitchOffThread,
   applyPitchCorrectionOffThread,
+  type PitchStrength,
   type ScaleMap,
 } from "@/lib/pitch-correct";
+import { applyStyle, isVocalStyle, styleTuning, type VocalStyle } from "@/lib/vocal-styles";
 import { analyzeSong, measureLoudness, momentaryLoudness, NOTE_NAMES } from "@/lib/song-analysis";
 import { applyVocalPrep } from "@/lib/vocal-prep";
 import {
@@ -71,6 +73,17 @@ import { audioBufferToWavBlob } from "@/lib/wav-encoder";
 import { translateServerError } from "@/lib/i18n";
 import { FixSectionEditor, FixSectionToggle } from "@/components/FixSectionEditor";
 import { CoverImagePicker } from "@/components/CoverImagePicker";
+import { useVocalLayers, VocalLayersPanel, type LayerTransport } from "@/components/VocalLayers";
+import { VocalStylePicker } from "@/components/VocalStylePicker";
+import { TakeEditor } from "@/components/TakeEditor";
+import {
+  MAX_VOCAL_OFFSET_MS,
+  normalizeTakeEdit,
+  shiftedBacking,
+  trimRange,
+  trimRender,
+  type TakeEdit,
+} from "@/lib/take-edit";
 
 interface StudioSearch {
   draftId?: string;
@@ -162,10 +175,12 @@ const MIN_TUNING_CENTS = 3;
  * the take started in it, heard late by the record latency. Undefined for an original song, an
  * upload, or a track not measured yet — tuned to the nearest semitone then.
  */
-function takeScaleMap(draft: DraftDTO | undefined): ScaleMap | undefined {
+function takeScaleMap(draft: DraftDTO | undefined, vocalOffsetMs = 0): ScaleMap | undefined {
   const song = draft?.trackScale;
   if (!song) return undefined;
-  const lead = draft.backingStartOffsetSeconds - draft.recordLatencyMs / 1000;
+  // A voice nudged later (take-edit.ts) has the music running that much earlier under it.
+  const lead =
+    draft.backingStartOffsetSeconds - draft.recordLatencyMs / 1000 + vocalOffsetMs / 1000;
   return song.sections.map(([start, scale]) => ({ start: start - lead, scale }));
 }
 
@@ -261,6 +276,11 @@ function StudioPage() {
   // The playback's notes on this take's timeline (takeScaleMap) — what every tuning pass aims at.
   const scaleMapRef = useRef<ScaleMap | undefined>(undefined);
   const [fixSectionOpen, setFixSectionOpen] = useState(false);
+  // Bumped each time a freshly built chain finishes loading — vocal layers go back onto it.
+  const [chainKey, setChainKey] = useState(0);
+  // While a vocal layer records, the take plays at normal speed whatever the Speed slider says
+  // (see VocalLayers.tsx's LayerTransport).
+  const forceNormalSpeedRef = useRef(false);
   // Whether the "replace video with a cover image" picker is expanded — see replaceCoverMutation.
   const [replacingCover, setReplacingCover] = useState(false);
 
@@ -368,6 +388,18 @@ function StudioPage() {
     queryFn: () => getDraft({ data: { id: draftId! } }),
     enabled: !!draftId,
   });
+  // The saved style, once per draft (a pick made here since is already in styleRef).
+  const styleLoadedForRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!draft || styleLoadedForRef.current === draft.id) return;
+    styleLoadedForRef.current = draft.id;
+    const saved = isVocalStyle(draft.vocalStyle) ? draft.vocalStyle : "natural";
+    setVocalStyle(saved);
+    styleRef.current = saved;
+    const savedEdit = normalizeTakeEdit(draft);
+    setEdit(savedEdit);
+    editRef.current = savedEdit;
+  }, [draft]);
 
   const stopTicking = () => {
     if (rafIdRef.current != null) {
@@ -384,7 +416,7 @@ function StudioPage() {
   // kill the tick loop mid-scrub.
   const tick = () => {
     const now = Tone.getContext().currentTime;
-    const rate = mixRef.current.speed / 100;
+    const rate = forceNormalSpeedRef.current ? 1 : mixRef.current.speed / 100;
     const from = audioClockRef.current ?? now;
     if (now > from) {
       positionRef.current = Math.min(
@@ -419,7 +451,10 @@ function StudioPage() {
         }
       }
     }
-    if (positionRef.current >= durationRef.current) {
+    const stopAt = trimPlaybackRef.current
+      ? trimRange(editRef.current, durationRef.current).end
+      : durationRef.current;
+    if (positionRef.current >= stopAt) {
       if (chainRef.current) stopChain(chainRef.current);
       video?.pause();
       setPlaying(false);
@@ -454,6 +489,37 @@ function StudioPage() {
   const [analysisProgress, setAnalysisProgress] = useState(0);
   // What the analysis found and what was changed because of it, one line each.
   const [masterReport, setMasterReport] = useState<string[]>([]);
+  // The vocal style the take is finished in (vocal-styles.ts), saved with the draft.
+  const [vocalStyle, setVocalStyle] = useState<VocalStyle>("natural");
+  const styleRef = useRef<VocalStyle>("natural");
+  const [styleBusy, setStyleBusy] = useState(false);
+  // What mastering measured on the current chain — kept so a style change only re-finishes the
+  // mix (re-tuning first when the tuning differs) instead of analyzing the song all over again.
+  const masteredRef = useRef<{
+    chain: VocalChain;
+    /** Mastering's settings, sends included, before any style. */
+    spaced: MixSettings;
+    /** Mastering's own tuning choice, and what's baked into the buffer now. */
+    strength: PitchStrength;
+    applied: PitchStrength;
+    density: number;
+    backingBuffer: AudioBuffer | null;
+    /** The report up to the style, balance and loudness lines. */
+    lines: ReportLine[];
+    /** The take's pitch before tuning, to rewrite the tuning line when a style re-tunes. */
+    pitch: Awaited<ReturnType<typeof analyzePitchOffThread>>;
+    scaleMap: ScaleMap | undefined;
+    referenceA4: number;
+  } | null>(null);
+  const [mastered, setMastered] = useState(false);
+  // Hand edits to the take's timing (take-edit.ts), saved with the draft.
+  const [edit, setEdit] = useState<TakeEdit>({ vocalOffsetMs: 0, trimStartMs: 0, trimEndMs: 0 });
+  const editRef = useRef(edit);
+  // The backing as prepareStems aligned it — what the voice nudge shifts from.
+  const alignedBackingRef = useRef<AudioBuffer | null>(null);
+  // Plain playback stops at the trim's end; the layer recorder plays the whole take.
+  const trimPlaybackRef = useRef(false);
+  const editSaveTimer = useRef<number | null>(null);
   // Bumped per mastering run and per take load, so a run that's still analyzing when the take
   // changes (or a newer run starts) drops its result instead of applying it to the wrong buffer.
   const masterRunRef = useRef(0);
@@ -504,7 +570,7 @@ function StudioPage() {
   const activeCleanVocalUrl = useCleanVocal ? cleanVocalUrl : "";
   const stemSourceKey = draft
     ? draft.rawVocalUrl
-      ? `stems|${draft.rawVocalUrl}|${activeCleanVocalUrl}|${draft.backingTrackUrl ?? ""}|${draft.backingStartOffsetSeconds ?? 0}`
+      ? `stems|${draft.rawVocalUrl}|${activeCleanVocalUrl}|${draft.backingTrackUrl ?? ""}|${draft.backingStartOffsetSeconds ?? 0}|${draft.backingPitchSemitones ?? 0}`
       : `mix|${draft.audioUrl ?? ""}`
     : null;
   useEffect(() => {
@@ -533,6 +599,7 @@ function StudioPage() {
         {
           backingStartOffsetSeconds: draft.backingStartOffsetSeconds,
           recordLatencySeconds: draft.recordLatencyMs / 1000,
+          backingPitchSemitones: draft.backingPitchSemitones,
           finish: false,
         },
         clean,
@@ -571,7 +638,8 @@ function StudioPage() {
     gateAppliedRef.current = false;
     prepAppliedRef.current = false;
     referenceA4Ref.current = storedReferenceA4(draft);
-    scaleMapRef.current = takeScaleMap(draft);
+    scaleMapRef.current = takeScaleMap(draft, editRef.current.vocalOffsetMs);
+    alignedBackingRef.current = null;
     masterRunRef.current++;
     setMasterStage("idle");
     setMasterReport([]);
@@ -597,6 +665,13 @@ function StudioPage() {
     ])
       .then(() => {
         if (disposed) return;
+        const aligned = sources.backingUrl ? (chain.backingPlayer.buffer.get() ?? null) : null;
+        alignedBackingRef.current = aligned;
+        if (aligned && sources.stems && editRef.current.vocalOffsetMs !== 0) {
+          chain.backingPlayer.buffer = new Tone.ToneAudioBuffer(
+            shiftedBacking(aligned, editRef.current.vocalOffsetMs),
+          );
+        }
         const buf = chain.player.buffer.get();
         if (buf) {
           originalChannelsRef.current = Array.from({ length: buf.numberOfChannels }, (_, ch) =>
@@ -621,6 +696,7 @@ function StudioPage() {
         const dur = chain.player.buffer.duration || 0;
         durationRef.current = dur;
         setDuration(dur);
+        setChainKey((k) => k + 1);
         setReady(true);
         // A cleaned vocal is never handed over raw: our own analysis decides gate, EQ,
         // compression, reverb, vocal/playback balance and loudness on top of it right away, so
@@ -654,8 +730,9 @@ function StudioPage() {
 
   useEffect(() => {
     if (!chainRef.current) return;
-    applyMix(chainRef.current, mix, stems);
-    if (draftVideoRef.current) draftVideoRef.current.playbackRate = mix.speed / 100;
+    const speed = forceNormalSpeedRef.current ? 100 : mix.speed;
+    applyMix(chainRef.current, { ...mix, speed }, stems);
+    if (draftVideoRef.current) draftVideoRef.current.playbackRate = speed / 100;
   }, [mix, stems]);
 
   const togglePlay = async () => {
@@ -669,10 +746,13 @@ function StudioPage() {
       setPlaying(false);
       stopTicking();
     } else {
-      if (positionRef.current >= durationRef.current) {
-        positionRef.current = 0;
-        setCurrentTime(0);
+      // Playback is the finished song: from the trim's start, to its end.
+      const { start, end } = trimRange(editRef.current, durationRef.current);
+      if (positionRef.current < start || positionRef.current >= end - 0.05) {
+        positionRef.current = start;
+        setCurrentTime(start);
       }
+      trimPlaybackRef.current = true;
       const at = startChain(chain, positionRef.current);
       audioClockRef.current = at;
       heardFromRef.current = at;
@@ -704,6 +784,127 @@ function StudioPage() {
     if (video) video.currentTime = clamped;
   };
 
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const stopPlayback = () => {
+    const chain = chainRef.current;
+    if (chain) stopChain(chain);
+    draftVideoRef.current?.pause();
+    setPlaying(false);
+    stopTicking();
+  };
+  // Trim & timing (TakeEditor): every change lands at once in what's heard, and is saved with the
+  // draft a moment after the last one.
+  const saveEdit = (next: TakeEdit) => {
+    setEdit(next);
+    editRef.current = next;
+    if (editSaveTimer.current != null) window.clearTimeout(editSaveTimer.current);
+    if (!draftId) return;
+    editSaveTimer.current = window.setTimeout(() => {
+      editSaveTimer.current = null;
+      saveDraftEdit({ data: { id: draftId, edit: next } })
+        .then((saved) =>
+          queryClient.setQueryData<DraftDTO>(["draft", draftId], (old) =>
+            old ? { ...old, ...saved } : old,
+          ),
+        )
+        .catch((e: Error) => toast.error(translateServerError(e.message)));
+    }, 600);
+  };
+  const setVocalOffset = (ms: number) => {
+    const vocalOffsetMs = clamp(ms, -MAX_VOCAL_OFFSET_MS, MAX_VOCAL_OFFSET_MS);
+    saveEdit({ ...editRef.current, vocalOffsetMs });
+    // Tuning aims at the music's notes, which move with it.
+    scaleMapRef.current = takeScaleMap(draft, vocalOffsetMs);
+    const chain = chainRef.current;
+    const aligned = alignedBackingRef.current;
+    if (!chain || !aligned) return;
+    chain.backingPlayer.buffer = new Tone.ToneAudioBuffer(
+      vocalOffsetMs === 0 ? aligned : shiftedBacking(aligned, vocalOffsetMs),
+    );
+    // A playing source keeps the buffer it started with — restart it where it is.
+    if (playingRef.current) handleSeek(positionRef.current);
+  };
+  const setTrim = (start: number, end: number) => {
+    const atEnd = end >= durationRef.current - 0.05;
+    saveEdit({
+      ...editRef.current,
+      trimStartMs: Math.round(start * 1000),
+      trimEndMs: atEnd ? 0 : Math.round(end * 1000),
+    });
+  };
+  const previewFrom = async (from: number) => {
+    const chain = chainRef.current;
+    if (!chain || !ready) return;
+    await Tone.start();
+    if (playingRef.current) stopPlayback();
+    const clamped = Math.min(Math.max(from, 0), durationRef.current);
+    positionRef.current = clamped;
+    setCurrentTime(clamped);
+    trimPlaybackRef.current = true;
+    const at = startChain(chain, clamped);
+    audioClockRef.current = at;
+    heardFromRef.current = at;
+    const video = draftVideoRef.current;
+    if (video) {
+      video.pause();
+      video.currentTime = clamped;
+    }
+    setPlaying(true);
+    rafIdRef.current = requestAnimationFrame(tick);
+  };
+
+  const layerTransport: LayerTransport = {
+    playFrom: async (from) => {
+      const chain = chainRef.current;
+      if (!chain || !ready) return null;
+      await Tone.start();
+      if (playingRef.current) stopPlayback();
+      trimPlaybackRef.current = false;
+      const clamped = Math.min(Math.max(from, 0), durationRef.current);
+      positionRef.current = clamped;
+      setCurrentTime(clamped);
+      const at = startChain(chain, clamped);
+      audioClockRef.current = at;
+      heardFromRef.current = at;
+      const video = draftVideoRef.current;
+      if (video) {
+        video.pause();
+        video.currentTime = clamped;
+      }
+      setPlaying(true);
+      rafIdRef.current = requestAnimationFrame(tick);
+      return at;
+    },
+    stop: () => {
+      if (playingRef.current) stopPlayback();
+    },
+    seek: (position) => handleSeek(position),
+    setForceNormalSpeed: (on) => {
+      forceNormalSpeedRef.current = on;
+      const chain = chainRef.current;
+      if (!chain) return;
+      const speed = on ? 100 : mixRef.current.speed;
+      applyMix(chain, { ...mixRef.current, speed }, stems);
+      if (draftVideoRef.current) draftVideoRef.current.playbackRate = speed / 100;
+    },
+    position: () => positionRef.current,
+  };
+  const vocalLayers = useVocalLayers({
+    draftId,
+    initialLayers: draft?.vocalLayers,
+    chainRef,
+    chainKey,
+    ready,
+    playing,
+    mixRef,
+    scaleMap: takeScaleMap(draft),
+    referenceA4: storedReferenceA4(draft),
+    transport: layerTransport,
+  });
+  // A layer being recorded or prepared owns playback (and the mic) until it's done.
+  const layerBusy = vocalLayers.phase !== "idle" && vocalLayers.phase !== "review";
+
   // Stops the main preview before opening Fix a Section — two audio sources (this one plus its
   // own internal <audio> for the raw vocal) shouldn't ever play at once — and hands it the
   // scrubber's current position so the fix's start marker is already sitting where you were
@@ -729,7 +930,13 @@ function StudioPage() {
     await pitchPendingRef.current;
     const backing = chain.backingPlayer.loaded ? (chain.backingPlayer.buffer.get() ?? null) : null;
     try {
-      return audioBufferToWavBlob(await renderMix(vocal, backing, mix, stems), 16);
+      const render = await renderMix(vocal, backing, mix, stems, {
+        layers: vocalLayers.renderLayers(),
+      });
+      return audioBufferToWavBlob(
+        trimRender(render, editRef.current, vocal.duration, mix.speed / 100),
+        16,
+      );
     } catch {
       throw new Error(t("studio.exportFailed"));
     }
@@ -738,6 +945,15 @@ function StudioPage() {
   const publishMutation = useMutation({
     mutationFn: async (forCompetition: boolean) => {
       if (!draftId) throw new Error(t("studio.nothingToPublish"));
+      // A trim made a moment ago is saved first — the publish screen cuts a camera video by it.
+      if (editSaveTimer.current != null) {
+        window.clearTimeout(editSaveTimer.current);
+        editSaveTimer.current = null;
+        const saved = await saveDraftEdit({ data: { id: draftId, edit: editRef.current } });
+        queryClient.setQueryData<DraftDTO>(["draft", draftId], (old) =>
+          old ? { ...old, ...saved } : old,
+        );
+      }
       const blob = await renderProcessed();
       const { url } = await smartUploadMedia(blob, `studio-${Date.now()}.wav`);
       await updateDraftAudio({ data: { id: draftId, audioUrl: url } });
@@ -784,6 +1000,102 @@ function StudioPage() {
     onError: (e: Error) => toast.error(translateServerError(e.message)),
   });
 
+  // The tuning line of the report: how far off the notes were, and where tuning left them.
+  const pitchFixedLine = (
+    before: Awaited<ReturnType<typeof analyzePitchOffThread>>,
+    used: { average: number; low: number; high: number },
+    after: Awaited<ReturnType<typeof analyzePitchOffThread>>,
+  ): ReportLine => {
+    const low = Math.round(used.low * 100);
+    const high = Math.round(used.high * 100);
+    return {
+      key: "studio.reportPitchFixed",
+      values: {
+        off: before.offNotes,
+        notes: before.noteCount,
+        before: Math.round(before.avgAbsCents),
+        after: Math.round(after.avgAbsCents),
+        pct: Math.round(used.average * 100),
+        range: low === high ? `${low}%` : `${low}%-${high}%`,
+        offPct: Math.round(before.offRatio * 100),
+      },
+    };
+  };
+
+  // The end of mastering, shared with a style change: the style leans mastering's settings, then
+  // the balance against the backing and the loudness are measured on the result — so a style
+  // never comes out louder or quieter than the natural mix. `dryRender`: the processed voice
+  // rendered dry, when it's already at hand for these settings.
+  const finishMix = async ({
+    buffer,
+    backingBuffer,
+    base,
+    style,
+    density,
+    dryRender: renderedDry,
+    stale,
+  }: {
+    buffer: AudioBuffer;
+    backingBuffer: AudioBuffer | null;
+    base: MixSettings;
+    style: VocalStyle;
+    density: number;
+    dryRender?: AudioBuffer;
+    stale: () => boolean;
+  }): Promise<{ final: MixSettings; lines: ReportLine[] } | null> => {
+    const styled = applyStyle(base, style);
+    const lines: ReportLine[] = [];
+    if (style !== "natural") {
+      lines.push({ key: "studio.reportStyle", values: { style: t(`styles.${style}`) } });
+    }
+    const dryRender =
+      style === "natural" && renderedDry
+        ? renderedDry
+        : await renderMix(buffer, null, { ...styled, ...NO_SENDS, vocalVolume: 100 }, false);
+    if (stale()) return null;
+    const vocalLufs = loudnessOf(dryRender).lufs;
+    const backingLufs = backingBuffer ? loudnessOf(backingBuffer).lufs : null;
+    const { settings: leveled, gapDb } = planLevels({
+      vocalLufs,
+      backingLufs,
+      density,
+      base: styled,
+      mixPeakDbAt: (vl, bl) => peakDbOfMix(dryRender, vl, backingBuffer, bl),
+    });
+    if (gapDb != null) {
+      lines.push({
+        key: "studio.reportBalance",
+        values: {
+          db: gapDb.toFixed(1),
+          arrangement: t(density >= 0.6 ? "studio.reportDense" : "studio.reportSparse"),
+        },
+      });
+    }
+
+    // Final check: the whole mix, rendered and measured. The limiter shaves a little off any
+    // estimate, so one correction pass lands it — boosts capped at +2dB so the fix never comes
+    // from pushing the limiter harder.
+    // Measured with the vocal layers in: they add to the loudness the limiter sees.
+    const layers = vocalLayers.renderLayers();
+    let final = leveled;
+    let measured = loudnessOf(await renderMix(buffer, backingBuffer, final, stems, { layers }));
+    if (stale()) return null;
+    const miss = TARGET_LUFS - measured.lufs;
+    if (Math.abs(miss) > 0.5) {
+      final = {
+        ...final,
+        gainDb: Math.round(clamp(final.gainDb + Math.min(miss, 2), -12, 9) * 10) / 10,
+      };
+      measured = loudnessOf(await renderMix(buffer, backingBuffer, final, stems, { layers }));
+      if (stale()) return null;
+    }
+    lines.push({
+      key: "studio.reportLoudnessFinal",
+      values: { lufs: measured.lufs.toFixed(1), peak: measured.peakDb.toFixed(1) },
+    });
+    return { final, lines };
+  };
+
   // AI mastering, run on the cleaned take: measure the song, retune the voice, set each stage of
   // the vocal chain from what was measured (planProcessing — standard engineering ranges, placed
   // by the analysis), then render the result and measure it: balance and loudness come from that
@@ -817,6 +1129,9 @@ function StudioPage() {
     setAnalysisProgress(0);
     setMasterReport([]);
     setMasterStage("analyzing");
+    masteredRef.current = null;
+    setMastered(false);
+    const style = styleRef.current;
     restoreOriginalBuffer(buffer);
     prepAppliedRef.current = false;
     const isClean = !!sources?.cleanVocal;
@@ -878,9 +1193,9 @@ function StudioPage() {
       if (tuning !== 0) {
         lines.push({ key: "studio.reportTuning", values: { cents: Math.round(Math.abs(tuning)) } });
       }
-      const strength = pitchStrengthFor(pitchBefore);
+      const masteredStrength = pitchStrengthFor(pitchBefore);
+      const strength = styleTuning(style, masteredStrength);
       let tunedAt = 0;
-      let tunedRange = "";
       if (strength !== 0) {
         const tuned = applyPitchCorrectionOffThread(
           buffer,
@@ -893,23 +1208,9 @@ function StudioPage() {
         const used = await tuned;
         if (used == null) return;
         tunedAt = used.average;
-        const low = Math.round(used.low * 100);
-        const high = Math.round(used.high * 100);
-        tunedRange = low === high ? `${low}%` : `${low}%-${high}%`;
         const pitchAfter = await analyzePitchOffThread(buffer, scaleMap, referenceA4);
         if (stale()) return;
-        lines.push({
-          key: "studio.reportPitchFixed",
-          values: {
-            off: pitchBefore.offNotes,
-            notes: pitchBefore.noteCount,
-            before: Math.round(pitchBefore.avgAbsCents),
-            after: Math.round(pitchAfter.avgAbsCents),
-            pct: Math.round(tunedAt * 100),
-            range: tunedRange,
-            offPct: Math.round(pitchBefore.offRatio * 100),
-          },
-        });
+        lines.push(pitchFixedLine(pitchBefore, used, pitchAfter));
       } else if (pitchBefore.voicedRatio >= 0.15) {
         lines.push({ key: "studio.reportPitchOk" });
       }
@@ -980,46 +1281,32 @@ function StudioPage() {
       const delay = reverbSendFor(delayProbeLu, delayTargetLu);
       lines.push(delayReport(landedLu(delayProbeLu, delay)));
       const spaced = { ...processed, reverb, delay };
-      const backingLufs = backingBuffer ? loudnessOf(backingBuffer).lufs : null;
       const density = song.backing?.density ?? 0.5;
-      const { settings: leveled, gapDb } = planLevels({
-        vocalLufs,
-        backingLufs,
-        density,
+      const finished = await finishMix({
+        buffer,
+        backingBuffer,
         base: spaced,
-        mixPeakDbAt: (vl, bl) => peakDbOfMix(dryRender, vl, backingBuffer, bl),
+        style,
+        density,
+        dryRender,
+        stale,
       });
-      if (gapDb != null) {
-        lines.push({
-          key: "studio.reportBalance",
-          values: {
-            db: gapDb.toFixed(1),
-            arrangement: t(density >= 0.6 ? "studio.reportDense" : "studio.reportSparse"),
-          },
-        });
-      }
-
-      // Final check: the whole mix, rendered and measured. The limiter shaves a little off any
-      // estimate, so one correction pass lands it — boosts capped at +2dB so the fix never comes
-      // from pushing the limiter harder.
-      let final = leveled;
-      let measured = loudnessOf(await renderMix(buffer, backingBuffer, final, stems));
-      if (stale()) return;
-      const miss = TARGET_LUFS - measured.lufs;
-      if (Math.abs(miss) > 0.5) {
-        final = {
-          ...final,
-          gainDb: Math.round(clamp(final.gainDb + Math.min(miss, 2), -12, 9) * 10) / 10,
-        };
-        measured = loudnessOf(await renderMix(buffer, backingBuffer, final, stems));
-        if (stale()) return;
-      }
-      lines.push({
-        key: "studio.reportLoudnessFinal",
-        values: { lufs: measured.lufs.toFixed(1), peak: measured.peakDb.toFixed(1) },
-      });
-
-      setMix({ ...final, speed: mixRef.current.speed });
+      if (!finished) return;
+      masteredRef.current = {
+        chain,
+        spaced,
+        strength: masteredStrength,
+        applied: strength,
+        density,
+        backingBuffer,
+        lines: [...lines],
+        pitch: pitchBefore,
+        scaleMap,
+        referenceA4,
+      };
+      setMastered(true);
+      lines.push(...finished.lines);
+      setMix({ ...finished.final, speed: mixRef.current.speed });
       setMasterReport(lines.map((line) => t(line.key, line.values)));
       setMasterStage("done");
       if (announce)
@@ -1033,6 +1320,98 @@ function StudioPage() {
   };
   const applyMasterRef = useRef(applyMaster);
   applyMasterRef.current = applyMaster;
+
+  // Picking a style: saved with the draft, and — once mastering has run on this take — the mix
+  // re-finished in it right away. Before that it's simply what mastering will use.
+  const restyle = async (next: VocalStyle) => {
+    if (next === styleRef.current || styleBusy) return;
+    const previous = styleRef.current;
+    styleRef.current = next;
+    setVocalStyle(next);
+    if (draftId) {
+      saveDraftStyle({ data: { id: draftId, style: next } })
+        .then(() =>
+          queryClient.setQueryData<DraftDTO>(["draft", draftId], (old) =>
+            old ? { ...old, vocalStyle: next } : old,
+          ),
+        )
+        .catch((e: Error) => toast.error(translateServerError(e.message)));
+    }
+    const base = masteredRef.current;
+    const chain = chainRef.current;
+    const buffer = chain?.player.buffer.get();
+    if (!base || !chain || !buffer || base.chain !== chain) return;
+    const run = ++masterRunRef.current;
+    const pitchRun = ++pitchRunRef.current;
+    const stale = () =>
+      run !== masterRunRef.current ||
+      chainRef.current !== chain ||
+      pitchRun !== pitchRunRef.current;
+    if (autotuneCommitTimer.current != null) {
+      window.clearTimeout(autotuneCommitTimer.current);
+      autotuneCommitTimer.current = null;
+    }
+    setStyleBusy(true);
+    try {
+      const tuning = styleTuning(next, base.strength);
+      if (tuning !== base.applied) {
+        // Re-tuned from the untouched take, the way mastering did it: gate, tune, then prep.
+        restoreOriginalBuffer(buffer);
+        prepAppliedRef.current = false;
+        if (gateAppliedRef.current) {
+          applyNoiseGate(buffer, noiseGateThresholdFor(analyzeSignal(buffer)));
+        }
+        let tunedAt = 0;
+        let line: ReportLine | null =
+          base.pitch.voicedRatio >= 0.15 ? { key: "studio.reportPitchOk" } : null;
+        if (tuning !== 0) {
+          const tuned = applyPitchCorrectionOffThread(
+            buffer,
+            tuning,
+            base.scaleMap,
+            base.referenceA4,
+            () => !stale(),
+          );
+          pitchPendingRef.current = tuned;
+          const used = await tuned;
+          if (used == null || stale()) return;
+          tunedAt = used.average;
+          const after = await analyzePitchOffThread(buffer, base.scaleMap, base.referenceA4);
+          if (stale()) return;
+          line = pitchFixedLine(base.pitch, used, after);
+        }
+        applyVocalPrep(channelsOf(buffer), buffer.sampleRate);
+        prepAppliedRef.current = true;
+        base.applied = tuning;
+        const at = base.lines.findIndex(
+          (l) => l.key === "studio.reportPitchFixed" || l.key === "studio.reportPitchOk",
+        );
+        if (at >= 0) base.lines = base.lines.filter((_, i) => i !== at);
+        if (line) base.lines.splice(at >= 0 ? at : base.lines.length, 0, line);
+        setA(Math.round(tunedAt * 100));
+      }
+      const finished = await finishMix({
+        buffer,
+        backingBuffer: base.backingBuffer,
+        base: base.spaced,
+        style: next,
+        density: base.density,
+        stale,
+      });
+      if (!finished) return;
+      setMix({ ...finished.final, speed: mixRef.current.speed });
+      setMasterReport([...base.lines, ...finished.lines].map((line) => t(line.key, line.values)));
+    } catch (err) {
+      console.error(err);
+      if (!stale()) {
+        toast.error(t("styles.failed"));
+        styleRef.current = previous;
+        setVocalStyle(previous);
+      }
+    } finally {
+      if (run === masterRunRef.current) setStyleBusy(false);
+    }
+  };
 
   // The one "AI Cleanup & Mastering" button. With a raw take, it goes through Replicate first and
   // the load effect masters the result once it's in; switching back from Original re-masters the
@@ -1108,6 +1487,15 @@ function StudioPage() {
     })),
   ];
 
+  // Publish renders the layers too: not while one is still loading, being recorded or reviewed.
+  const trim = trimRange(edit, duration);
+  const canPublish =
+    ready &&
+    !publishMutation.isPending &&
+    !styleBusy &&
+    vocalLayers.phase === "idle" &&
+    !vocalLayers.loading;
+
   return (
     <AppShell>
       <TopBar />
@@ -1174,11 +1562,13 @@ function StudioPage() {
                     {(wavePeaks ?? Array.from({ length: WAVE_BARS }, () => 0.12)).map((peak, i) => {
                       const played =
                         duration > 0 && (i + 0.5) / WAVE_BARS <= currentTime / duration;
+                      const at = ((i + 0.5) / WAVE_BARS) * duration;
+                      const cut = duration > 0 && (at < trim.start || at > trim.end);
                       return (
                         <span
                           key={i}
                           className={`flex-1 rounded-full transition-colors duration-150 ${
-                            played ? "bg-brand-coral" : "bg-white/20"
+                            cut ? "bg-white/[0.07]" : played ? "bg-brand-coral" : "bg-white/20"
                           } ${wavePeaks ? "" : "animate-pulse"}`}
                           style={{ height: `${Math.max(5, peak * 100)}%` }}
                         />
@@ -1190,7 +1580,7 @@ function StudioPage() {
               <div className="flex items-center gap-3 border-t border-border px-4 py-3">
                 <motion.button
                   onClick={togglePlay}
-                  disabled={!ready}
+                  disabled={!ready || layerBusy}
                   aria-label={playing ? t("common.pause") : t("record.previewPlay")}
                   whileTap={{ scale: 0.92 }}
                   transition={{ type: "spring", stiffness: 450, damping: 25 }}
@@ -1213,7 +1603,7 @@ function StudioPage() {
                     max={duration || 0}
                     step={0.05}
                     onChange={handleSeek}
-                    disabled={!ready}
+                    disabled={!ready || layerBusy}
                     tapToJump
                     ariaLabel={t("record.seekBar")}
                     ariaValueText={formatTime(currentTime)}
@@ -1264,7 +1654,7 @@ function StudioPage() {
 
             {/* Right under the scrubber, not buried below the mix/master sections — scrub to the
                 spot that needs fixing, open this, and the start marker is already sitting there. */}
-            {draft?.rawVocalUrl && !fixSectionOpen && (
+            {draft?.rawVocalUrl && !fixSectionOpen && vocalLayers.phase === "idle" && (
               <div className="mt-3">
                 <FixSectionToggle onClick={openFixSection} />
               </div>
@@ -1277,6 +1667,9 @@ function StudioPage() {
                 backingTrackUrl={draft.backingTrackUrl}
                 backingStartOffsetSeconds={draft.backingStartOffsetSeconds}
                 recordLatencySeconds={draft.recordLatencyMs / 1000}
+                backingPitchSemitones={draft.backingPitchSemitones}
+                backingIsVideo={!!draft.karaokeTrackId}
+                vocalOffsetSeconds={edit.vocalOffsetMs / 1000}
                 videoUrl={draft.videoUrl || undefined}
                 vocalGain={mix.vocalVolume / 100}
                 backingGain={mix.playbackVolume / 100}
@@ -1290,6 +1683,23 @@ function StudioPage() {
                 }}
               />
             )}
+
+            <VocalLayersPanel
+              state={vocalLayers}
+              duration={duration}
+              currentTime={currentTime}
+              ready={ready}
+              playing={playing}
+              disabled={fixSectionOpen}
+              karaoke={
+                draft?.karaokeTrackId && draft.backingTrackUrl
+                  ? {
+                      url: draft.backingTrackUrl,
+                      offsetSeconds: draft.backingStartOffsetSeconds - draft.recordLatencyMs / 1000,
+                    }
+                  : null
+              }
+            />
 
             {/* One action for a finished track: Replicate cleans the take, then our own analysis
                 masters it (reverb, balance, loudness…) — see runAiMaster. Manual Mastering below
@@ -1420,6 +1830,26 @@ function StudioPage() {
                 </>
               )}
             </section>
+
+            <VocalStylePicker
+              value={vocalStyle}
+              onChange={restyle}
+              disabled={!ready || aiMasterBusy || vocalLayers.phase !== "idle"}
+              busy={styleBusy}
+              pending={!mastered}
+            />
+
+            <TakeEditor
+              edit={edit}
+              duration={duration}
+              peaks={wavePeaks}
+              disabled={!ready || vocalLayers.phase !== "idle"}
+              hasBacking={stems && !!sources?.backingUrl}
+              onTrimChange={setTrim}
+              onNudge={(delta) => setVocalOffset(edit.vocalOffsetMs + delta)}
+              onResetTiming={() => setVocalOffset(0)}
+              onPreview={(from) => void previewFrom(from)}
+            />
 
             <section className="mt-3 rounded-[22px] border border-border bg-card px-4 shadow-pop">
               <button
@@ -1553,8 +1983,8 @@ function StudioPage() {
             <div className="mt-6 flex gap-2">
               <motion.button
                 onClick={() => publishMutation.mutate(false)}
-                disabled={!ready || publishMutation.isPending}
-                whileTap={!ready || publishMutation.isPending ? undefined : { scale: 0.97 }}
+                disabled={!canPublish}
+                whileTap={canPublish ? { scale: 0.97 } : undefined}
                 transition={{ type: "spring", stiffness: 450, damping: 28 }}
                 className="flex h-14 flex-[1.6] items-center justify-center gap-2 rounded-xl bg-brand-coral text-base font-bold text-white shadow-pop-coral transition-[filter] hover:brightness-110 disabled:opacity-50"
               >
@@ -1567,7 +1997,7 @@ function StudioPage() {
               </motion.button>
               <button
                 onClick={() => publishMutation.mutate(true)}
-                disabled={!ready || publishMutation.isPending}
+                disabled={!canPublish}
                 className="press-scale flex h-14 flex-1 items-center justify-center gap-2 rounded-xl border border-[var(--hairline-strong)] px-3 text-sm font-semibold transition-colors hover:bg-card disabled:opacity-50"
               >
                 <Trophy className="h-4 w-4 shrink-0 text-brand-gold" />

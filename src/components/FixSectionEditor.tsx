@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import * as Tone from "tone";
 import { useTranslation } from "react-i18next";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -10,21 +11,20 @@ import { processRecording } from "@/lib/mix-recording";
 import { replaceSegment } from "@/lib/audio-splice";
 import * as videoSplice from "@/lib/video-splice";
 import { openSelfieCamera, buildCombinedRecorder } from "@/lib/camera-capture";
+import { MIC_CONSTRAINTS } from "@/lib/layer-capture";
 import { translateServerError } from "@/lib/i18n";
 import { LogoPulse } from "@/components/LogoPulse";
 import { ScrollSafeRange } from "@/components/ScrollSafeRange";
 
-// Same as record.tsx's MIC_CONSTRAINTS: AEC off (it forces a different, speaker-routing audio
-// session on Android), NS/AGC off (the noise comes out offline instead — see noise-reduction.ts),
-// mono, 48kHz — kept consistent so a re-recorded section doesn't sound like it came from a
-// different mic setup than the rest of the take.
-const MIC_CONSTRAINTS: MediaTrackConstraints = {
-  echoCancellation: false,
-  noiseSuppression: false,
-  autoGainControl: false,
-  sampleRate: { ideal: 48000 },
-  channelCount: { ideal: 1 },
-};
+// The mic is opened with the take's own settings (MIC_CONSTRAINTS, the same as record.tsx's): AEC
+// off (it forces a different, speaker-routing audio session on Android), NS/AGC off (the noise
+// comes out offline instead — see noise-reduction.ts), mono, 48kHz — so a re-recorded section
+// doesn't sound like it came from a different mic setup than the rest of the take.
+
+// A key-changed backing plays through Tone's granular pitch shifter, which sounds about this late
+// (half its 100ms window) — it's started this much earlier so it's heard on time, the same
+// allowance record.tsx makes for it.
+const PITCH_SHIFT_DELAY_SECONDS = 0.05;
 
 // How far before the marked start point playback cues from, so punching in lands where the
 // original phrase actually picks up instead of starting cold with no sense of tempo/pitch.
@@ -46,6 +46,12 @@ export function FixSectionEditor({
   // The original take's measured latency (see record.tsx's measureRecordLatency) — the spliced
   // take is still mostly that recording, so it's aligned the same way.
   recordLatencySeconds,
+  // The key the take was sung in (record.tsx's pitch control): the backing plays at it here too.
+  backingPitchSemitones = 0,
+  // A karaoke video has its lyrics on screen; a beat of your own is audio only, nothing to show.
+  backingIsVideo = true,
+  // Studio's hand nudge of the voice against the music (take-edit.ts): later voice, earlier music.
+  vocalOffsetSeconds = 0,
   vocalGain,
   backingGain,
   // Seeds the start marker from wherever the caller was already listening (the main Studio
@@ -68,6 +74,9 @@ export function FixSectionEditor({
   backingTrackUrl?: string | null;
   backingStartOffsetSeconds?: number;
   recordLatencySeconds?: number;
+  backingPitchSemitones?: number;
+  backingIsVideo?: boolean;
+  vocalOffsetSeconds?: number;
   vocalGain: number;
   backingGain: number;
   initialStartFraction?: number;
@@ -100,6 +109,47 @@ export function FixSectionEditor({
   // it, a stray timeupdate firing after the phase has already moved on (e.g. user cancels mid-cue)
   // could kick off a recording nobody asked for anymore.
   const cueingRef = useRef(false);
+
+  // Where the backing is at a point of the take: the take's 0 sits backingStartOffsetSeconds into
+  // it (the skipped intro, or a "choose a part" start), and the take runs recordLatencySeconds
+  // behind what the singer heard. Seeking the backing to the take's own time played a different
+  // part of the song (and the lyrics for it) than the one being fixed.
+  const backingAt = (takeSeconds: number) =>
+    Math.max(
+      0,
+      takeSeconds +
+        (backingStartOffsetSeconds ?? 0) -
+        (recordLatencySeconds ?? 0) +
+        vocalOffsetSeconds +
+        (backingPitchSemitones !== 0 ? PITCH_SHIFT_DELAY_SECONDS : 0),
+    );
+
+  // The backing in the take's key. Built once (an element can only ever get one
+  // MediaElementAudioSourceNode) and only for a key-changed take — anything else plays natively.
+  useEffect(() => {
+    const video = backingRef.current;
+    if (!video || backingPitchSemitones === 0) return;
+    let source: MediaElementAudioSourceNode | undefined;
+    let shifter: Tone.PitchShift | undefined;
+    let disposed = false;
+    Tone.start()
+      .then(() => {
+        if (disposed) return;
+        const raw = Tone.getContext().rawContext as unknown as AudioContext;
+        source = raw.createMediaElementSource(video);
+        shifter = new Tone.PitchShift({ pitch: backingPitchSemitones, windowSize: 0.1 });
+        Tone.connect(source, shifter);
+        shifter.toDestination();
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      source?.disconnect();
+      shifter?.dispose();
+    };
+    // The element and the key are fixed for this editor's lifetime.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -144,7 +194,7 @@ export function FixSectionEditor({
       // driven media elements, so re-assert both against the position shown in the UI rather than
       // trusting whatever currentTime a previous seek left them at.
       audio.currentTime = currentTime;
-      if (backingRef.current) backingRef.current.currentTime = currentTime;
+      if (backingRef.current) backingRef.current.currentTime = backingAt(currentTime);
       audio.play().catch(() => {});
       backingRef.current?.play().catch(() => {});
     }
@@ -188,7 +238,7 @@ export function FixSectionEditor({
       setElapsed(0);
       elapsedTimerRef.current = setInterval(() => setElapsed((s) => s + 1), 1000);
       if (backingTrackUrl && backingRef.current && start != null) {
-        backingRef.current.currentTime = start;
+        backingRef.current.currentTime = backingAt(start);
         backingRef.current.volume = 0.35;
         backingRef.current.play().catch(() => {});
       }
@@ -210,7 +260,7 @@ export function FixSectionEditor({
     const preroll = Math.max(0, start - PREROLL_SECONDS);
     audio.currentTime = preroll;
     if (backingRef.current) {
-      backingRef.current.currentTime = preroll;
+      backingRef.current.currentTime = backingAt(preroll);
       backingRef.current.play().catch(() => {});
     }
     audio.play().catch(() => {
@@ -295,6 +345,7 @@ export function FixSectionEditor({
         backingGain,
         backingStartOffsetSeconds,
         recordLatencySeconds,
+        backingPitchSemitones,
       });
       const videoBlob = pendingVideoBlobRef.current;
       const [rawUp, mixedUp, videoUp] = await Promise.all([
@@ -370,7 +421,8 @@ export function FixSectionEditor({
               ref={backingRef}
               src={backingTrackUrl}
               className={
-                phase === "marking" || phase === "cueing" || phase === "recording"
+                backingIsVideo &&
+                (phase === "marking" || phase === "cueing" || phase === "recording")
                   ? "mt-1 aspect-video w-full rounded-xl bg-black object-contain"
                   : "hidden"
               }
@@ -408,7 +460,7 @@ export function FixSectionEditor({
           if (initialStartFraction != null) {
             const seeded = Math.min(Math.max(initialStartFraction, 0), 1) * dur;
             e.currentTarget.currentTime = seeded;
-            if (backingRef.current) backingRef.current.currentTime = seeded;
+            if (backingRef.current) backingRef.current.currentTime = backingAt(seeded);
             setCurrentTime(seeded);
             setStart(seeded);
           }
@@ -450,7 +502,7 @@ export function FixSectionEditor({
                   tapToJump
                   onChange={(v) => {
                     if (audioRef.current) audioRef.current.currentTime = v;
-                    if (backingRef.current) backingRef.current.currentTime = v;
+                    if (backingRef.current) backingRef.current.currentTime = backingAt(v);
                     setCurrentTime(v);
                   }}
                   ariaLabel={t("record.seekBar")}

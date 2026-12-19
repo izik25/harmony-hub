@@ -166,7 +166,11 @@ function UploadPage() {
           // forever — it just falls back to the raw selfie clip below, same as any other failure
           // here.
           const performanceBlob = await Promise.race([
-            renderPerformanceVideo({ cameraBlob, mixedAudioBlob }),
+            renderPerformanceVideo({
+              cameraBlob,
+              mixedAudioBlob,
+              startSeconds: (draft.trimStartMs ?? 0) / 1000,
+            }),
             new Promise<Blob>((_, reject) =>
               setTimeout(() => reject(new Error("performance compose timed out")), 5 * 60_000),
             ),

@@ -1,6 +1,7 @@
 import * as Tone from "tone";
 import { generateImpulseResponse } from "./impulse-response";
 import { phraseEndEnvelope } from "./vocal-prep";
+import type { LayerKind } from "./vocal-layer-types";
 
 /**
  * Studio's vocal chain — one standard lead-vocal chain in the usual order, every stage set from
@@ -43,6 +44,9 @@ export type MixSettings = {
   presenceDb: number;
   /** dB high shelf from 10kHz, −6..6. */
   airDb: number;
+  /** 0-100 → the voice band-limited to an old radio's 350-3400Hz (crossfaded in, so 0 is the
+   * untouched voice) — the Lo-Fi vocal style. */
+  lofi: number;
   /** 0-100 → parallel soft saturation blend. */
   warmth: number;
   /** 0-100 → reverb send. */
@@ -82,6 +86,7 @@ export const DEFAULT_MIX: MixSettings = {
   compression: 35,
   presenceDb: 0,
   airDb: 0,
+  lofi: 0,
   warmth: 0,
   // A light touch by default; AI mastering sets the real amount from the song.
   reverb: 15,
@@ -213,6 +218,145 @@ function buildThrowFx(): ThrowFx {
   return { envelope, level, send, highpass, lowpass, delay, toReverb };
 }
 
+/** One vocal layer's mix (vocal-layer-types.ts): its level relative to the lead, its place in the
+ * stereo field, and its kind, which sets how it's processed. */
+export type LayerMix = { kind: LayerKind; volume: number; pan: number; muted: boolean };
+
+/** A vocal layer's own short chain, the usual background-vocal treatment: gain-staged like the
+ * lead, high-passed well above the lead's low cut and with its "s" sounds pulled down (stacked
+ * voices pile up low-mid mud and sibilance faster than anything else in a mix), compressed harder
+ * than the lead so it sits still underneath it, then panned. It shares the lead's plate, a bit
+ * wetter, so every voice sounds like it's in the same room, and joins the vocal bus, so Vocal
+ * Volume moves the lead and its layers together. */
+export type LayerVoice = {
+  player: Tone.Player;
+  trim: Tone.Gain;
+  highpass: Tone.Filter;
+  sibilance: Tone.Filter;
+  compressor: Tone.Compressor;
+  makeup: Tone.Gain;
+  align: Tone.Delay;
+  panner: Tone.Panner;
+  level: Tone.Gain;
+  reverbSend: Tone.Gain;
+  mix: LayerMix;
+  /** Gain-staging trim (dB) bringing this layer's loud passages to −18 dBFS, like the lead's. */
+  trimDb: number;
+};
+
+const LAYER_COMP_RATIO = 4;
+const LAYER_COMP_KNEE = 6;
+/** dB of gain reduction on the layer's loud phrases — firmer than the lead's default. */
+const LAYER_COMP_GR_DB = 6;
+/** How much wetter than the lead a layer sits in the shared plate. */
+const LAYER_REVERB_SEND = 1.4;
+
+function buildLayerVoice(
+  chain: VocalChain,
+  buffer: Tone.ToneAudioBuffer,
+  mix: LayerMix,
+  trimDb: number,
+) {
+  const latency = compressorLatency(Tone.getContext().sampleRate);
+  const player = new Tone.Player(buffer);
+  const trim = new Tone.Gain(Tone.dbToGain(trimDb));
+  const highpass = new Tone.Filter({ type: "highpass", frequency: 150, rolloff: -24 });
+  const sibilance = new Tone.Filter({ type: "highshelf", frequency: 6500, gain: -6 });
+  const threshold = DETECTOR_LEVEL_DB - LAYER_COMP_GR_DB / (1 - 1 / LAYER_COMP_RATIO);
+  const compressor = new Tone.Compressor({
+    ratio: LAYER_COMP_RATIO,
+    attack: 0.005,
+    release: 0.1,
+    knee: LAYER_COMP_KNEE,
+    threshold,
+  });
+  const makeup = new Tone.Gain(
+    Tone.dbToGain(LAYER_COMP_GR_DB - makeupDb(threshold, LAYER_COMP_RATIO, LAYER_COMP_KNEE)),
+  );
+  // The lead runs through three compressors' lookahead, this through one: the difference keeps
+  // the layer exactly where it was placed against the lead.
+  const align = new Tone.Delay(latency * 2);
+  const panner = new Tone.Panner(0);
+  const level = new Tone.Gain(0);
+  const reverbSend = new Tone.Gain(0);
+  player.chain(trim, highpass, sibilance, compressor, makeup, align);
+  align.fan(panner, reverbSend);
+  panner.chain(level, chain.layerBus);
+  reverbSend.connect(chain.reverbSendHighpass);
+  const voice: LayerVoice = {
+    player,
+    trim,
+    highpass,
+    sibilance,
+    compressor,
+    makeup,
+    align,
+    panner,
+    level,
+    reverbSend,
+    mix,
+    trimDb,
+  };
+  return voice;
+}
+
+/** Sets one layer's processing and level. `leadTrimDb` is the lead's own gain-staging trim: the
+ * lead leaves its chain back at the level it was recorded at, so a layer at volume 100 is put at
+ * that same level — as loud as the lead's loud phrases. */
+function applyLayer(voice: LayerVoice, s: MixSettings) {
+  const { mix } = voice;
+  voice.player.playbackRate = s.speed / 100;
+  voice.trim.gain.value = Tone.dbToGain(voice.trimDb);
+  // Ad-libs are lead-like lines of their own and keep more body and bite; doubles and harmonies
+  // are thinned out to sit behind the lead.
+  voice.highpass.frequency.value = mix.kind === "adlib" ? 110 : 160;
+  voice.sibilance.gain.value = mix.kind === "adlib" ? -3 : -6;
+  voice.panner.pan.value = Math.max(-1, Math.min(1, mix.pan / 100));
+  const gain = mix.muted ? 0 : (mix.volume / 100) * Tone.dbToGain(-s.inputTrimDb);
+  voice.level.gain.value = gain;
+  voice.reverbSend.gain.value = gain * LAYER_REVERB_SEND;
+}
+
+/** Adds (or replaces) a layer on the chain. `buffer` is the processed layer, already placed on the
+ * take's timeline (vocal-layers.ts) — so it starts, stops and seeks with the lead. */
+export function setLayerVoice(
+  chain: VocalChain,
+  id: string,
+  buffer: AudioBuffer | Tone.ToneAudioBuffer,
+  mix: LayerMix,
+  trimDb: number,
+  settings: MixSettings,
+) {
+  removeLayerVoice(chain, id);
+  const toneBuffer =
+    buffer instanceof Tone.ToneAudioBuffer ? buffer : new Tone.ToneAudioBuffer(buffer);
+  const voice = buildLayerVoice(chain, toneBuffer, mix, trimDb);
+  chain.layers.set(id, voice);
+  applyLayer(voice, settings);
+  return voice;
+}
+
+/** Updates a layer's level, pan, mute and kind without touching its audio. */
+export function setLayerMix(chain: VocalChain, id: string, mix: LayerMix, settings: MixSettings) {
+  const voice = chain.layers.get(id);
+  if (!voice) return;
+  voice.mix = mix;
+  applyLayer(voice, settings);
+}
+
+function disposeLayerVoice(voice: LayerVoice) {
+  for (const value of Object.values(voice)) {
+    if (value instanceof Tone.ToneAudioNode) value.dispose();
+  }
+}
+
+export function removeLayerVoice(chain: VocalChain, id: string) {
+  const voice = chain.layers.get(id);
+  if (!voice) return;
+  chain.layers.delete(id);
+  disposeLayerVoice(voice);
+}
+
 export type VocalChain = {
   player: Tone.Player;
   backingPlayer: Tone.Player;
@@ -232,6 +376,10 @@ export type VocalChain = {
   compMakeup: Tone.Gain;
   leveler: Tone.Compressor;
   levelerMakeup: Tone.Gain;
+  lofiDry: Tone.Gain;
+  lofiWet: Tone.Gain;
+  lofiHighpass: Tone.Filter;
+  lofiLowpass: Tone.Filter;
   presence: Tone.Filter;
   air: Tone.Filter;
   saturator: Tone.WaveShaper;
@@ -261,6 +409,9 @@ export type VocalChain = {
   doubler: Doubler | null;
   throwFx: ThrowFx | null;
   vocalBus: Tone.Gain;
+  /** Where every vocal layer joins the lead (see LayerVoice). */
+  layerBus: Tone.Gain;
+  layers: Map<string, LayerVoice>;
   vocalLevel: Tone.Gain;
   backingDelay: Tone.Delay;
   backingLevel: Tone.Gain;
@@ -321,6 +472,12 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
     threshold: 0,
   });
   const levelerMakeup = new Tone.Gain(1);
+  // Lo-Fi: the voice through an old radio's band, crossfaded against itself untouched (at 0 the
+  // filtered path is silent, so the voice is exactly as before).
+  const lofiDry = new Tone.Gain(1);
+  const lofiWet = new Tone.Gain(0);
+  const lofiHighpass = new Tone.Filter({ type: "highpass", frequency: 350, rolloff: -24 });
+  const lofiLowpass = new Tone.Filter({ type: "lowpass", frequency: 3400, rolloff: -24 });
   const presence = new Tone.Filter({ type: "peaking", frequency: 3200, Q: 0.9, gain: 0 });
   const air = new Tone.Filter({ type: "highshelf", frequency: 10000, gain: 0 });
 
@@ -389,6 +546,7 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
   const throwFx = options.throws === false ? null : buildThrowFx();
 
   const vocalBus = new Tone.Gain(1);
+  const layerBus = new Tone.Gain(1);
   const vocalLevel = new Tone.Gain(1);
   // The vocal path runs through three compressors' lookahead (de-esser, compressor, leveler);
   // delaying the backing by the same keeps the take exactly on the beat it was sung to.
@@ -414,7 +572,12 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
   mud.fan(deEssLow, deEssHigh);
   deEssLow.chain(deEssLow2, deEssLowDelay, deEssSum);
   deEssHigh.chain(deEssHigh2, deEssComp, deEssMakeupTrim, deEssSum);
-  deEssSum.chain(compressor, compMakeup, leveler, levelerMakeup, presence, air);
+  deEssSum.chain(compressor, compMakeup, leveler, levelerMakeup);
+  levelerMakeup.fan(lofiDry, lofiHighpass);
+  lofiHighpass.chain(lofiLowpass, lofiWet);
+  lofiDry.connect(presence);
+  lofiWet.connect(presence);
+  presence.connect(air);
   air.fan(saturationDry, saturator);
   saturator.connect(saturationWet);
   saturationDry.connect(outputTrim);
@@ -436,6 +599,7 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
     throwFx.delay.connect(vocalBus);
     throwFx.toReverb.connect(reverbSendHighpass);
   }
+  layerBus.connect(vocalBus);
   vocalBus.chain(vocalLevel, masterGain);
   backingPlayer.chain(backingDelay, backingLevel, masterGain);
   masterGain.chain(limiter, limiterTrim);
@@ -459,6 +623,10 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
     compMakeup,
     leveler,
     levelerMakeup,
+    lofiDry,
+    lofiWet,
+    lofiHighpass,
+    lofiLowpass,
     presence,
     air,
     saturator,
@@ -485,6 +653,8 @@ export function buildChain(options: { doubler?: boolean; throws?: boolean } = {}
     doubler,
     throwFx,
     vocalBus,
+    layerBus,
+    layers: new Map(),
     vocalLevel,
     backingDelay,
     backingLevel,
@@ -531,6 +701,9 @@ export function applyMix(chain: VocalChain, s: MixSettings, stems: boolean) {
   chain.levelerMakeup.gain.value = Tone.dbToGain(
     levelGr - makeupDb(levelThreshold, LEVEL_RATIO, LEVEL_KNEE),
   );
+  const lofi = Math.min(1, Math.max(0, (s.lofi ?? 0) / 100));
+  chain.lofiWet.gain.value = lofi;
+  chain.lofiDry.gain.value = 1 - lofi;
   chain.presence.gain.value = s.presenceDb;
   chain.air.gain.value = s.airDb;
   const sat = (s.warmth / 100) * 0.35;
@@ -557,6 +730,8 @@ export function applyMix(chain: VocalChain, s: MixSettings, stems: boolean) {
     chain.throwFx.delay.delayTime.value = s.throwTime;
   }
 
+  for (const voice of chain.layers.values()) applyLayer(voice, s);
+
   chain.vocalLevel.gain.value = stems ? s.vocalVolume / 100 : 1;
   chain.backingLevel.gain.value = s.playbackVolume / 100;
   chain.masterGain.gain.value = Tone.dbToGain(s.gainDb);
@@ -571,13 +746,21 @@ export function startChain(chain: VocalChain, offset: number): number {
   chain.player.start(at, offset);
   if (chain.backingPlayer.loaded) chain.backingPlayer.start(at, offset);
   if (chain.throwFx?.envelope.loaded) chain.throwFx.envelope.start(at, offset);
+  for (const voice of chain.layers.values()) startLayer(voice, at, offset);
   return at;
+}
+
+/** A layer's buffer is the take's length, but a Fix a Section save can leave the take a little
+ * longer than the layer was placed on — past its end there's nothing to start. */
+function startLayer(voice: LayerVoice, at: number, offset: number) {
+  if (voice.player.loaded && offset < voice.player.buffer.duration) voice.player.start(at, offset);
 }
 
 export function stopChain(chain: VocalChain) {
   chain.player.stop();
   if (chain.backingPlayer.loaded) chain.backingPlayer.stop();
   if (chain.throwFx?.envelope.loaded) chain.throwFx.envelope.stop();
+  for (const voice of chain.layers.values()) if (voice.player.loaded) voice.player.stop();
 }
 
 /** Envelope sample rate: the envelope only moves over tens of milliseconds, so a low rate keeps a
@@ -619,6 +802,11 @@ export function seekChain(chain: VocalChain, offset: number): number {
     player.stop(at);
     player.start(at, offset);
   }
+  for (const voice of chain.layers.values()) {
+    if (!voice.player.loaded) continue;
+    voice.player.stop(at);
+    startLayer(voice, at, offset);
+  }
   return at;
 }
 
@@ -634,12 +822,17 @@ export function outputLatencySeconds(): number {
 export function disposeChain(chain: VocalChain) {
   for (const value of Object.values(chain)) {
     if (value instanceof Tone.ToneAudioNode) value.dispose();
+    else if (value instanceof Map) for (const voice of value.values()) disposeLayerVoice(voice);
     else if (value) for (const node of Object.values(value)) node.dispose();
   }
+  chain.layers.clear();
 }
 
 const channelsOf = (buffer: AudioBuffer) =>
   Array.from({ length: buffer.numberOfChannels }, (_, ch) => buffer.getChannelData(ch));
+
+/** A vocal layer as renderMix takes it: its processed audio on the take's timeline and its mix. */
+export type RenderLayer = { buffer: AudioBuffer; mix: LayerMix; trimDb: number };
 
 /**
  * Renders the chain offline — what publish uploads, and what AI mastering measures to check its
@@ -655,9 +848,12 @@ export async function renderMix(
   backing: AudioBuffer | null,
   settings: MixSettings,
   stems: boolean,
-  { unducked = false }: { unducked?: boolean } = {},
+  { unducked = false, layers = [] }: { unducked?: boolean; layers?: readonly RenderLayer[] } = {},
 ): Promise<AudioBuffer> {
   const vocalData = channelsOf(vocal);
+  const layerData = layers
+    .filter((l) => !l.mix.muted && l.mix.volume > 0)
+    .map((l) => ({ ...l, data: channelsOf(l.buffer)[0] }));
   const backingData = backing ? channelsOf(backing) : null;
   const duration = vocal.duration / (settings.speed / 100) + 0.3;
   const rendered = await Tone.Offline(
@@ -673,7 +869,18 @@ export async function renderMix(
       }
       const vocalBuffer = chain.player.buffer.get();
       if (vocalBuffer) setThrowEnvelope(chain, vocalBuffer);
+      for (const [i, layer] of layerData.entries()) {
+        setLayerVoice(
+          chain,
+          String(i),
+          Tone.ToneAudioBuffer.fromArray(layer.data),
+          layer.mix,
+          layer.trimDb,
+          settings,
+        );
+      }
       applyMix(chain, settings, stems);
+      for (const voice of chain.layers.values()) voice.player.start(0);
       if (unducked) {
         chain.duckDepth.gain.value = 0;
         chain.reverbDuckDepth.gain.value = 0;

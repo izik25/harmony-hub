@@ -69,6 +69,19 @@ export const listKaraokeTracks = createServerFn({ method: "GET" })
       .orderBy(desc(karaokeTracks.createdAt));
   });
 
+// A track's stored notes (song-scale.ts) — what the record page's live pitch correction tunes the
+// singer's headphone monitor toward. Null for a track not measured yet.
+export const getKaraokeTrackScale = createServerFn({ method: "GET" })
+  .validator((input: unknown) => input as { id: string })
+  .handler(async ({ data }) => {
+    await requireUserId();
+    const [row] = await db
+      .select({ musicScale: karaokeTracks.musicScale })
+      .from(karaokeTracks)
+      .where(eq(karaokeTracks.id, data.id));
+    return row?.musicScale ?? null;
+  });
+
 // The "sound page" a tapped song in the feed opens — the track itself plus how many published
 // posts were recorded over it, mirroring TikTok's sound-detail screen (see listKaraokeTrackPosts
 // below for the actual videos grid, kept as a separate call so this one stays cheap for the

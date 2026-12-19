@@ -6,6 +6,10 @@ import { requireUserId } from "./auth";
 import { insertNotification } from "./notifications";
 import { rankFeed, recordAuthorSignal, recordPostSignal } from "./recommendations";
 import { SIGNAL } from "@/lib/feed-ranking";
+import { sanitizeLayers } from "@/lib/vocal-layer-types";
+import { isVocalStyle } from "@/lib/vocal-styles";
+import { normalizeTakeEdit } from "@/lib/take-edit";
+import { del } from "@vercel/blob";
 
 export type FeedPostDTO = {
   id: string;
@@ -225,6 +229,8 @@ export const createDraft = createServerFn({ method: "POST" })
         backingTrackUrl?: string;
         backingStartOffsetSeconds?: number;
         recordLatencyMs?: number;
+        backingPitchSemitones?: number;
+        vocalStyle?: string;
         videoUrl?: string;
         karaokeTrackId?: string;
       },
@@ -244,6 +250,10 @@ export const createDraft = createServerFn({ method: "POST" })
         recordLatencyMs: Number.isFinite(data.recordLatencyMs)
           ? Math.round(Math.min(1500, Math.max(-500, data.recordLatencyMs!)))
           : 0,
+        backingPitchSemitones: Number.isFinite(data.backingPitchSemitones)
+          ? Math.round(Math.min(12, Math.max(-12, data.backingPitchSemitones!)))
+          : 0,
+        vocalStyle: isVocalStyle(data.vocalStyle) ? data.vocalStyle : "natural",
         videoUrl: data.videoUrl ?? "",
         karaokeTrackId: data.karaokeTrackId ?? null,
         hue: Math.floor(Math.random() * 360),
@@ -298,6 +308,73 @@ export const updateDraftAudio = createServerFn({ method: "POST" })
       })
       .where(and(eq(posts.id, data.id), eq(posts.userId, userId)));
     return { ok: true };
+  });
+
+// Replaces a draft's vocal layers (vocal-layer-types.ts) — the whole list at once, so adding,
+// deleting, muting and moving a slider are all one call. A layer's recording that's no longer in
+// the list is deleted from storage: only ones this draft itself held, never a URL the client sent.
+export const saveDraftLayers = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    const data = input as { id?: unknown; layers?: unknown };
+    if (typeof data?.id !== "string") throw new Error("invalidLayers");
+    return { id: data.id, layers: sanitizeLayers(data.layers) };
+  })
+  .handler(async ({ data }) => {
+    const userId = await requireUserId();
+    const [row] = await db
+      .select({ vocalLayers: posts.vocalLayers })
+      .from(posts)
+      .where(and(eq(posts.id, data.id), eq(posts.userId, userId)));
+    if (!row) throw new Error("draftNotFound");
+    await db
+      .update(posts)
+      .set({ vocalLayers: data.layers })
+      .where(and(eq(posts.id, data.id), eq(posts.userId, userId)));
+    const kept = new Set(data.layers.map((l) => l.url));
+    const removed = (row.vocalLayers ?? [])
+      .map((l) => l.url)
+      .filter((url) => !kept.has(url) && url.startsWith("https://"));
+    if (removed.length > 0 && process.env.BLOB_READ_WRITE_TOKEN) {
+      // Best effort: a file left behind only costs storage, never breaks the draft.
+      await del(removed).catch((err) => console.error("layer blob delete failed", err));
+    }
+    return { ok: true };
+  });
+
+export const saveDraftStyle = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    const data = input as { id?: unknown; style?: unknown };
+    if (typeof data?.id !== "string" || !isVocalStyle(data.style)) throw new Error("invalidStyle");
+    return { id: data.id, style: data.style };
+  })
+  .handler(async ({ data }) => {
+    const userId = await requireUserId();
+    const updated = await db
+      .update(posts)
+      .set({ vocalStyle: data.style })
+      .where(and(eq(posts.id, data.id), eq(posts.userId, userId)))
+      .returning({ id: posts.id });
+    if (updated.length === 0) throw new Error("draftNotFound");
+    return { ok: true };
+  });
+
+export const saveDraftEdit = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    const data = input as { id?: unknown; edit?: unknown };
+    if (typeof data?.id !== "string" || !data.edit || typeof data.edit !== "object") {
+      throw new Error("draftNotFound");
+    }
+    return { id: data.id, edit: normalizeTakeEdit(data.edit as Record<string, unknown>) };
+  })
+  .handler(async ({ data }) => {
+    const userId = await requireUserId();
+    const updated = await db
+      .update(posts)
+      .set(data.edit)
+      .where(and(eq(posts.id, data.id), eq(posts.userId, userId)))
+      .returning({ id: posts.id });
+    if (updated.length === 0) throw new Error("draftNotFound");
+    return data.edit;
   });
 
 export const publishPost = createServerFn({ method: "POST" })

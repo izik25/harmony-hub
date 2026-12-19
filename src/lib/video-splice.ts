@@ -180,6 +180,9 @@ export async function replaceSegment(
 export async function renderPerformanceVideo(params: {
   cameraBlob: Blob;
   mixedAudioBlob: Blob;
+  /** Where in the footage the soundtrack starts — Studio's trim (take-edit.ts); the soundtrack
+   * itself already comes cut, and the video ends with it. */
+  startSeconds?: number;
 }): Promise<Blob> {
   const { video: camVideo, url: camUrl } = await loadVideo(params.cameraBlob);
   camVideo.muted = true;
@@ -235,7 +238,7 @@ export async function renderPerformanceVideo(params: {
 
   try {
     await audioCtx.resume();
-    await seekTo(camVideo, 0);
+    await seekTo(camVideo, Math.max(0, params.startSeconds ?? 0));
     await camVideo.play();
     recorder.start();
     audioSource.start(0);
@@ -250,6 +253,8 @@ export async function renderPerformanceVideo(params: {
         resolve();
       };
       camVideo.addEventListener("ended", finish, { once: true });
+      // A trimmed end: the soundtrack runs out before the footage does.
+      audioSource.onended = finish;
       // camVideo is a freshly-recorded MediaRecorder blob, which commonly reports its `duration`
       // as Infinity until something forces a recalculation — and with that, Chromium can fail to
       // ever fire 'ended' even once playback has genuinely reached the end of the data, hanging

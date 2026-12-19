@@ -9,6 +9,8 @@
 // it in a beat after the slider stops moving, or immediately when AI mastering decides a take
 // needs it.
 
+import { shiftChannelsSemitones } from "./key-shift";
+
 const MIN_HZ = 75; // under a low male singer's E2 (82Hz)
 const MAX_HZ = 1000; // over a high soprano/falsetto's B5 (988Hz)
 // YIN (de Cheveigné & Kawahara, 2002): the first lag whose normalized difference dips under this is
@@ -1339,33 +1341,17 @@ export function correctPitchChannels(
 }
 
 /**
- * Fixed-ratio, duration-preserving pitch shift — grain-resample + overlap-add with one constant
- * ratio for the whole buffer instead of a per-frame ratio chasing a detected note. No pitch
- * detection needed, so it's cheap and exact: used to transpose a whole backing track by a fixed
- * number of semitones (a manual key change) rather than correct a vocal toward a note.
+ * Fixed-ratio, duration-preserving pitch shift of a whole buffer, in place — a manual key change
+ * of a backing track (see key-shift.ts for how, and why the grain shifter that used to be here
+ * left the bass and chords in the old key).
  */
 export function shiftPitchSemitones(buffer: AudioBuffer, semitones: number): void {
   if (semitones === 0) return;
-  const ratio = 2 ** (semitones / 12);
-  const frameSize = frameSizeFor(buffer.sampleRate);
-  const hop = Math.floor(frameSize / 2);
-  const window = hannWindow(frameSize);
-
-  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
-    const input = buffer.getChannelData(ch);
-    const n = input.length;
-    const output = new Float32Array(n);
-    for (let pos = 0; pos < n; pos += hop) {
-      const center = pos + frameSize / 2;
-      for (let k = 0; k < frameSize; k++) {
-        const outIdx = pos + k;
-        if (outIdx >= n) break;
-        const srcPos = center + (k - frameSize / 2) * ratio;
-        output[outIdx] += sampleAt(input, srcPos) * window[k];
-      }
-    }
-    input.set(output);
-  }
+  const channels = Array.from({ length: buffer.numberOfChannels }, (_, ch) =>
+    buffer.getChannelData(ch),
+  );
+  const shifted = shiftChannelsSemitones(channels, buffer.sampleRate, semitones);
+  shifted.forEach((data, ch) => buffer.getChannelData(ch).set(data));
 }
 
 // ---- Off the main thread -----------------------------------------------------------------------
