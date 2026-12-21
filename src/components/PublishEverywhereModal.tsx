@@ -24,14 +24,10 @@ import {
   publishToPlatforms,
   type PlatformStatusDTO,
 } from "@/functions/platforms";
-import {
-  purchaseExport,
-  EXPORT_PRICE_COINS,
-  EXPORT_FREE_FOR_ALL,
-} from "@/functions/export-audio";
+import { EXPORT_PRICE_COINS, EXPORT_FREE_FOR_ALL } from "@/functions/export-audio";
 import { smartUploadMedia } from "@/lib/blob-upload";
 import { renderCoverVideo } from "@/lib/video-synthesis";
-import { downloadStudioExport } from "@/lib/studio-export";
+import { PostDownloadDialog } from "@/components/DownloadDialog";
 import { shareToExternalPlatform } from "@/lib/social-platforms/share-only";
 import type { OAuthPlatformId } from "@/lib/social-platforms";
 import { translateServerError } from "@/lib/i18n";
@@ -103,6 +99,7 @@ export function PublishEverywhereModal({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [videoProgress, setVideoProgress] = useState<"idle" | "rendering" | "uploading">("idle");
   const [proModalOpen, setProModalOpen] = useState(false);
+  const [downloadOpen, setDownloadOpen] = useState(false);
   const { data: currentUser } = useCurrentUser();
 
   const { data: statuses } = useQuery({
@@ -203,23 +200,6 @@ export function PublishEverywhereModal({
       setVideoProgress("idle");
       toast.error(translateServerError(e.message));
     },
-  });
-
-  const exportMutation = useMutation({
-    mutationFn: async () => {
-      if (!post) throw new Error("noMediaToPublish");
-      await purchaseExport();
-      await downloadStudioExport({
-        audioUrl: post.audioUrl,
-        coverUrl: post.coverUrl,
-        fileName: post.songTitle || post.title,
-      });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["currentUser"] });
-      toast.success(t("publishEverywhere.exportDownloaded"));
-    },
-    onError: (e: Error) => toast.error(translateServerError(e.message)),
   });
 
   const connectPlatform = (platform: OAuthPlatformId) => {
@@ -432,19 +412,15 @@ export function PublishEverywhereModal({
             )}
           </div>
           <button
-            onClick={() => exportMutation.mutate()}
-            disabled={!post || exportMutation.isPending}
+            onClick={() => setDownloadOpen(true)}
+            disabled={!post}
             className="shrink-0 rounded-full border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-semibold text-accent press-scale disabled:opacity-50"
           >
-            {exportMutation.isPending ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : EXPORT_FREE_FOR_ALL ? (
-              t("publishEverywhere.exportFree")
-            ) : currentUser?.isPro ? (
-              t("publishEverywhere.exportFreePro")
-            ) : (
-              t("publishEverywhere.exportPrice", { coins: EXPORT_PRICE_COINS })
-            )}
+            {EXPORT_FREE_FOR_ALL
+              ? t("publishEverywhere.exportFree")
+              : currentUser?.isPro
+                ? t("publishEverywhere.exportFreePro")
+                : t("publishEverywhere.exportPrice", { coins: EXPORT_PRICE_COINS })}
           </button>
         </div>
 
@@ -477,6 +453,7 @@ export function PublishEverywhereModal({
         </button>
       </DialogContent>
       <BecomeProModal open={proModalOpen} onOpenChange={setProModalOpen} />
+      <PostDownloadDialog open={downloadOpen} onOpenChange={setDownloadOpen} post={post} />
     </Dialog>
   );
 }

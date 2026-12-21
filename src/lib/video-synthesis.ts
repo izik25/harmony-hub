@@ -13,6 +13,19 @@ const MAX_DURATION_SECONDS = 60;
 
 export type VideoSynthesisResult = { blob: Blob; mimeType: string; isMp4: boolean };
 
+/** Resolves when `signal` aborts (never without one) — for racing a real-time render. */
+export function abortPromise(signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (!signal) return;
+    if (signal.aborted) resolve();
+    else signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+}
+
+export function throwIfAborted(signal?: AbortSignal) {
+  if (signal?.aborted) throw new DOMException("aborted", "AbortError");
+}
+
 export function pickSupportedMimeType(): string {
   const candidates = [
     "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
@@ -84,6 +97,8 @@ export async function renderCoverVideo(params: {
   coverUrl: string;
   title: string;
   hue: number;
+  /** Stops the render early (the download dialog's cancel); the promise then rejects. */
+  signal?: AbortSignal;
 }): Promise<VideoSynthesisResult> {
   const audio = new Audio();
   audio.crossOrigin = "anonymous";
@@ -182,6 +197,7 @@ export async function renderCoverVideo(params: {
       audio.addEventListener("ended", () => resolve(), { once: true }),
     ),
     new Promise<void>((resolve) => setTimeout(resolve, MAX_DURATION_SECONDS * 1000)),
+    abortPromise(params.signal),
   ]);
 
   cancelAnimationFrame(raf);
@@ -191,5 +207,6 @@ export async function renderCoverVideo(params: {
   await audioCtx.close();
 
   const blob = await stopped;
+  throwIfAborted(params.signal);
   return { blob, mimeType, isMp4: mimeType.startsWith("video/mp4") };
 }

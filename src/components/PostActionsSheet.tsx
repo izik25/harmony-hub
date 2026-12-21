@@ -12,6 +12,7 @@ import {
   Globe,
   Lock,
   Rocket,
+  Download,
 } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import {
@@ -22,6 +23,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { PostCoverBg } from "@/components/PostCoverBg";
+import { PostDownloadDialog } from "@/components/DownloadDialog";
 import { updatePost, deletePost, listComments, deleteComment, sharePost } from "@/functions/posts";
 import type { listUserPosts } from "@/functions/profile";
 import { listCompetitions, joinCompetition } from "@/functions/competitions";
@@ -30,14 +32,14 @@ import { translateServerError } from "@/lib/i18n";
 import { shareContent } from "@/lib/share";
 
 type PostRow = Awaited<ReturnType<typeof listUserPosts>>[number];
-type SubView = "edit" | "comments" | "competition" | "boost" | "deleteConfirm" | null;
+type SubView = "edit" | "comments" | "competition" | "boost" | "download" | "deleteConfirm" | null;
 
 const categories = ["Pop", "Hip-Hop", "Electronic", "Rock", "R&B"];
 
 /**
  * Every management action a post owner has on one of their own posts, opened from a tile in
  * their profile grid: edit its details, moderate its comments, enter it into a competition,
- * share it, or delete it — the same set of actions TikTok/IG give you on your own posts. Doesn't
+ * download it (MP3, WAV or MP4), share it, or delete it — the same set of actions TikTok/IG give you on your own posts. Doesn't
  * touch the audio itself (that's Studio's job, via a draftId) — this is metadata + lifecycle only.
  */
 export function PostActionsSheet({
@@ -135,6 +137,11 @@ function PostActionsMenu({
           onClick={() => setView("boost")}
         />
         <MenuButton
+          icon={Download}
+          label={t("download.button")}
+          onClick={() => setView("download")}
+        />
+        <MenuButton
           icon={shareMutation.isPending ? Loader2 : Share2}
           label={t("common.share")}
           onClick={() => shareMutation.mutate()}
@@ -148,6 +155,11 @@ function PostActionsMenu({
         />
       </div>
 
+      <PostDownloadDialog
+        open={view === "download"}
+        onOpenChange={(v) => setView(v ? "download" : null)}
+        post={post}
+      />
       <EditPostDialog
         open={view === "edit"}
         onOpenChange={(v) => setView(v ? "edit" : null)}

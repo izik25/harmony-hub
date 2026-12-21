@@ -1,4 +1,4 @@
-import { pickSupportedMimeType } from "./video-synthesis";
+import { abortPromise, pickSupportedMimeType, throwIfAborted } from "./video-synthesis";
 
 /**
  * Video-level analogue of audio-splice.ts's pause/rewind/fix operations, with the same three-
@@ -183,6 +183,8 @@ export async function renderPerformanceVideo(params: {
   /** Where in the footage the soundtrack starts — Studio's trim (take-edit.ts); the soundtrack
    * itself already comes cut, and the video ends with it. */
   startSeconds?: number;
+  /** Stops the render early (the download dialog's cancel); the promise then rejects. */
+  signal?: AbortSignal;
 }): Promise<Blob> {
   const { video: camVideo, url: camUrl } = await loadVideo(params.cameraBlob);
   camVideo.muted = true;
@@ -262,6 +264,7 @@ export async function renderPerformanceVideo(params: {
       // decodeAudioData always carries a real, reliable duration and *is* the actual soundtrack
       // length this export cares about, so use it (plus a little slack) as a hard ceiling.
       const ceiling = setTimeout(finish, (audioBuffer.duration + 2) * 1000);
+      void abortPromise(params.signal).then(finish);
     });
   } finally {
     cancelAnimationFrame(raf);
@@ -275,5 +278,7 @@ export async function renderPerformanceVideo(params: {
     URL.revokeObjectURL(camUrl);
   }
 
-  return stopped;
+  const blob = await stopped;
+  throwIfAborted(params.signal);
+  return blob;
 }

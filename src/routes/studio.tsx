@@ -5,6 +5,7 @@ import {
   Trophy,
   Wand2,
   Send,
+  Download,
   Play,
   Pause,
   Loader2,
@@ -17,6 +18,12 @@ import {
   Mic,
   Upload,
 } from "lucide-react";
+import { DownloadDialog, type DownloadSource } from "@/components/DownloadDialog";
+import { purchaseExport } from "@/functions/export-audio";
+import { useCurrentUser } from "@/hooks/use-current-user";
+import { fetchBlob, timedProgress } from "@/lib/track-export";
+import { renderCoverVideo } from "@/lib/video-synthesis";
+import { renderPerformanceVideo } from "@/lib/video-splice";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -394,6 +401,8 @@ function StudioPage() {
   // video. They scroll in front of the singer while a layer records or a section is fixed.
   const [lyrics, updateLyrics] = useDraftLyrics(draftId, draft?.lyrics);
   const [lyricsEditorOpen, setLyricsEditorOpen] = useState(false);
+  const [downloadOpen, setDownloadOpen] = useState(false);
+  const { data: currentUser } = useCurrentUser();
   const ownSong = !!draft && !draft.karaokeTrackId;
   const prompterLyrics = ownSong && hasLyrics(lyrics) ? lyrics : null;
   // The saved style, once per draft (a pick made here since is already in styleRef).
@@ -1497,6 +1506,61 @@ function StudioPage() {
 
   // Publish renders the layers too: not while one is still loading, being recorded or reviewed.
   const trim = trimRange(edit, duration);
+
+  // Download takes the mix as it sounds right now, without publishing (DownloadDialog.tsx). The
+  // video is made the way publishing makes it: the camera take under the finished mix, or the
+  // cover with the song when there was no camera.
+  const downloadSeconds = (trim.end - trim.start) / (mix.speed / 100);
+  const downloadSource: DownloadSource | null = draft
+    ? {
+        meta: {
+          title: draft.songTitle || draft.title || t("upload.untitled"),
+          artist: currentUser?.name ?? "",
+          coverUrl: draft.coverUrl,
+        },
+        getAudio: async () => ({ blob: await renderProcessed() }),
+        videoKind: draft.videoUrl ? "filmed" : "cover",
+        videoInRealTime: true,
+        getVideo: async ({ signal, onProgress }) => {
+          const title = draft.songTitle || draft.title || t("upload.untitled");
+          if (draft.videoUrl) {
+            const [cameraBlob, mixedAudioBlob] = await Promise.all([
+              fetchBlob(draft.videoUrl, signal),
+              renderProcessed(),
+            ]);
+            const stop = timedProgress(downloadSeconds, onProgress);
+            try {
+              const blob = await renderPerformanceVideo({
+                cameraBlob,
+                mixedAudioBlob,
+                startSeconds: editRef.current.trimStartMs / 1000,
+                signal,
+              });
+              return { blob };
+            } finally {
+              stop();
+            }
+          }
+          const audioUrl = URL.createObjectURL(await renderProcessed());
+          const stop = timedProgress(downloadSeconds, onProgress);
+          try {
+            const { blob } = await renderCoverVideo({
+              audioUrl,
+              coverUrl: draft.coverUrl,
+              title,
+              hue: draft.hue,
+              signal,
+            });
+            return { blob };
+          } finally {
+            stop();
+            URL.revokeObjectURL(audioUrl);
+          }
+        },
+        durationSeconds: downloadSeconds > 0 ? downloadSeconds : undefined,
+        beforeDownload: () => purchaseExport(),
+      }
+    : null;
   const canPublish =
     ready &&
     !publishMutation.isPending &&
@@ -2028,6 +2092,22 @@ function StudioPage() {
                 <span className="truncate">{t("record.sendComp")}</span>
               </button>
             </div>
+            <button
+              onClick={() => setDownloadOpen(true)}
+              disabled={!canPublish}
+              className="press-scale mt-2 flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-[var(--hairline-strong)] px-3 text-sm font-semibold transition-colors hover:bg-card disabled:opacity-50"
+            >
+              <Download className="h-4 w-4 shrink-0" />
+              <span>{t("download.button")}</span>
+              <span dir="ltr" className="text-xs font-normal text-muted-foreground">
+                {t("download.formats")}
+              </span>
+            </button>
+            <DownloadDialog
+              open={downloadOpen}
+              onOpenChange={setDownloadOpen}
+              source={downloadSource}
+            />
           </>
         )}
       </div>
