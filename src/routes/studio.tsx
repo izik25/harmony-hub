@@ -76,6 +76,8 @@ import { CoverImagePicker } from "@/components/CoverImagePicker";
 import { useVocalLayers, VocalLayersPanel, type LayerTransport } from "@/components/VocalLayers";
 import { VocalStylePicker } from "@/components/VocalStylePicker";
 import { TakeEditor } from "@/components/TakeEditor";
+import { LyricsCard, LyricsEditor, useDraftLyrics } from "@/components/LyricsPad";
+import { hasLyrics } from "@/lib/lyrics";
 import {
   MAX_VOCAL_OFFSET_MS,
   normalizeTakeEdit,
@@ -388,6 +390,12 @@ function StudioPage() {
     queryFn: () => getDraft({ data: { id: draftId! } }),
     enabled: !!draftId,
   });
+  // The lyrics pad (lyrics.ts) — for a song of your own; a karaoke take has its lyrics in the
+  // video. They scroll in front of the singer while a layer records or a section is fixed.
+  const [lyrics, updateLyrics] = useDraftLyrics(draftId, draft?.lyrics);
+  const [lyricsEditorOpen, setLyricsEditorOpen] = useState(false);
+  const ownSong = !!draft && !draft.karaokeTrackId;
+  const prompterLyrics = ownSong && hasLyrics(lyrics) ? lyrics : null;
   // The saved style, once per draft (a pick made here since is already in styleRef).
   const styleLoadedForRef = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -1674,6 +1682,8 @@ function StudioPage() {
                 vocalGain={mix.vocalVolume / 100}
                 backingGain={mix.playbackVolume / 100}
                 initialStartFraction={duration > 0 ? currentTime / duration : 0}
+                lyrics={prompterLyrics}
+                onLyricsChange={updateLyrics}
                 onClose={() => setFixSectionOpen(false)}
                 onSaved={(urls) => {
                   queryClient.setQueryData<DraftDTO>(["draft", draftId], (old) =>
@@ -1699,7 +1709,21 @@ function StudioPage() {
                     }
                   : null
               }
+              lyrics={prompterLyrics}
+              onLyricsChange={updateLyrics}
             />
+
+            {ownSong && (
+              <>
+                <LyricsCard lyrics={lyrics} onEdit={() => setLyricsEditorOpen(true)} />
+                <LyricsEditor
+                  open={lyricsEditorOpen}
+                  onOpenChange={setLyricsEditorOpen}
+                  text={lyrics.text}
+                  onSave={(text) => updateLyrics({ text })}
+                />
+              </>
+            )}
 
             {/* One action for a finished track: Replicate cleans the take, then our own analysis
                 masters it (reverb, balance, loudness…) — see runAiMaster. Manual Mastering below

@@ -389,6 +389,28 @@ export const ko = {
     untitled: "내 비트",
     stageLabel: "내 비트",
   },
+  lyrics: {
+    title: "가사",
+    addOnStage: "가사 쓰기",
+    editTitle: "내 가사",
+    editHint:
+      "가사를 쓰거나 붙여 넣으세요. 여기의 한 줄이 화면의 한 줄이 되고, 빈 줄은 절을 나눕니다. 구간 이름은 [후렴]처럼 대괄호에 넣으세요.",
+    placeholder: "[1절]\n노래의 첫 줄…",
+    lineCount: "줄 수: {{count}}",
+    cancel: "취소",
+    save: "저장",
+    slower: "느리게",
+    faster: "빠르게",
+    speed: "속도 {{value}}",
+    startHere: "여기서부터 가사 시작",
+    backToSong: "노래 위치로 돌아가기",
+    cardEmpty:
+      "내 노래의 가사를 써 보세요. 레이어를 녹음하거나 구간을 고칠 때 눈앞에서 스크롤됩니다.",
+    cardNote:
+      "레이어를 녹음하거나 구간을 고칠 때 눈앞에서 스크롤됩니다. 드래그해서 노래에 맞추세요.",
+    edit: "가사 편집",
+    write: "가사 쓰기",
+  },
   remover: {
     title: "노래에서 보컬 제거",
     desc: "휴대폰에서 노래를 고르면 AI가 목소리를 빼 주고, 반주에 맞춰 부를 수 있어요. 권리를 가진 노래만 사용하세요.",

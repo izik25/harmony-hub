@@ -400,6 +400,28 @@ export const de = {
     untitled: "Mein Beat",
     stageLabel: "Dein Beat",
   },
+  lyrics: {
+    title: "Songtext",
+    addOnStage: "Schreib deinen Text",
+    editTitle: "Dein Songtext",
+    editHint:
+      "Schreib oder füge den Text ein. Jede Zeile hier ist eine Zeile auf dem Bildschirm; eine Leerzeile trennt Strophen. Abschnittsnamen in eckige Klammern, z. B. [Refrain].",
+    placeholder: "[Strophe 1]\nErste Zeile des Songs…",
+    lineCount: "Zeilen: {{count}}",
+    cancel: "Abbrechen",
+    save: "Speichern",
+    slower: "Langsamer",
+    faster: "Schneller",
+    speed: "Tempo {{value}}",
+    startHere: "Text ab hier starten",
+    backToSong: "Zurück zur Stelle im Song",
+    cardEmpty:
+      "Schreib den Text deines Songs – er läuft vor dir mit, wenn du eine Spur aufnimmst oder eine Stelle korrigierst.",
+    cardNote:
+      "Er läuft vor dir mit, wenn du eine Spur aufnimmst oder eine Stelle korrigierst. Zieh ihn, um ihn an den Song anzupassen.",
+    edit: "Text bearbeiten",
+    write: "Text schreiben",
+  },
   remover: {
     title: "Gesang aus einem Song entfernen",
     desc: "Wähl einen Song von deinem Handy – die KI nimmt die Stimme raus und du singst über die Musik. Nur Songs, an denen du die Rechte hast.",

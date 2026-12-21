@@ -29,6 +29,7 @@ import {
   Wand2,
   Crown,
   VolumeX,
+  ScrollText,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import * as Tone from "tone";
@@ -39,6 +40,16 @@ import { LogoPulse } from "@/components/LogoPulse";
 import { LevelMeter } from "@/components/LevelMeter";
 import { BeatDoor, BeatStage, type PickedBeat } from "@/components/BeatImport";
 import { VocalRemoverDoor } from "@/components/VocalRemover";
+import { LyricsEditor, LyricsPrompter } from "@/components/LyricsPad";
+import {
+  beatLyricsKey,
+  EMPTY_LYRICS,
+  hasLyrics,
+  normalizeLyrics,
+  recallBeatLyrics,
+  rememberBeatLyrics,
+  type Lyrics,
+} from "@/lib/lyrics";
 import { KaraokeLanguageTabs } from "@/components/KaraokeLanguageTabs";
 import { useKaraokeLanguage } from "@/hooks/use-karaoke-language";
 import { BackgroundPicker } from "@/components/BackgroundPicker";
@@ -633,6 +644,17 @@ function RecordPage() {
   // is tried again when the take is saved.
   const [beat, setBeat] = useState<PickedBeat | null>(null);
   const beatUploadRef = useRef<Promise<string> | null>(null);
+  // The lyrics pad (lyrics.ts) for a beat: kept on the phone under the beat until the take is
+  // saved, then sent up with the draft.
+  const [lyrics, setLyrics] = useState<Lyrics>(EMPTY_LYRICS);
+  const lyricsKeyRef = useRef<string | null>(null);
+  const [lyricsEditorOpen, setLyricsEditorOpen] = useState(false);
+  const updateLyrics = (patch: Partial<Lyrics>) =>
+    setLyrics((prev) => {
+      const next = normalizeLyrics({ ...prev, ...patch });
+      if (lyricsKeyRef.current) rememberBeatLyrics(lyricsKeyRef.current, next);
+      return next;
+    });
   useEffect(() => {
     if (!beat?.file) return;
     const url = beat.url;
@@ -1076,6 +1098,7 @@ function RecordPage() {
           // take in it too (they can switch styles there).
           vocalStyle: monitorOn && liveFx === "hard" ? "hardtune" : undefined,
           karaokeTrackId: beat ? undefined : selectedTrack?.id,
+          lyrics: beat && hasLyrics(lyrics) ? lyrics : undefined,
           title: selectedTrack
             ? [selectedTrack.artist, selectedTrack.title].filter(Boolean).join(" — ")
             : undefined,
@@ -1487,6 +1510,9 @@ function RecordPage() {
     setSelectedTrack(null);
     setBeat(null);
     beatUploadRef.current = null;
+    lyricsKeyRef.current = null;
+    setLyrics(EMPTY_LYRICS);
+    setLyricsEditorOpen(false);
     setSegmentStart(0);
     setSegmentEnd(null);
     setCameraEnabled(false);
@@ -1505,6 +1531,8 @@ function RecordPage() {
   const startBeat = (picked: PickedBeat) => {
     setBeat(picked);
     uploadBeat(picked).catch(() => {}); // retried on save
+    lyricsKeyRef.current = beatLyricsKey(picked);
+    setLyrics(recallBeatLyrics(lyricsKeyRef.current));
     setSegmentStart(0);
     setSegmentEnd(null);
     setSelectedTrack({
@@ -1560,7 +1588,22 @@ function RecordPage() {
               softened, scaled-up copy of the same live video (sampled from this exact element, so
               it can never drift out of sync) instead of leaving it flat black. */}
           {beat ? (
-            <BeatStage live={phase === "recording"} />
+            <BeatStage
+              live={phase === "recording"}
+              withLyrics={hasLyrics(lyrics)}
+              action={
+                !recording && phase !== "paused" ? (
+                  <button
+                    type="button"
+                    onClick={() => setLyricsEditorOpen(true)}
+                    className="press-scale flex h-11 items-center gap-2 rounded-full bg-white/12 px-5 text-sm font-semibold text-white ring-1 ring-white/20 backdrop-blur-sm transition-colors hover:bg-white/20"
+                  >
+                    <ScrollText className="h-4 w-4" />
+                    {t("lyrics.addOnStage")}
+                  </button>
+                ) : undefined
+              }
+            />
           ) : (
             <BlurredVideoBackdrop videoRef={videoRef} />
           )}
@@ -1578,6 +1621,33 @@ function RecordPage() {
             onLoadedMetadata={keepAfterSegmentStart}
             onPlaying={keepAfterSegmentStart}
           />
+
+          {/* A beat has no lyrics video: the singer's own words scroll here instead, between the
+              selfie and the record controls, clear of the rail. */}
+          {beat && hasLyrics(lyrics) && (
+            <LyricsPrompter
+              lyrics={lyrics}
+              onChange={updateLyrics}
+              getTime={() => videoRef.current?.currentTime ?? 0}
+              live={recording || phase === "paused"}
+              variant="stage"
+              className={`absolute bottom-36 start-3 end-20 z-10 ${
+                !cameraEnabled
+                  ? "top-20"
+                  : MIC_BACKGROUNDS.has(backgroundId)
+                    ? "top-[19.5rem]"
+                    : "top-64"
+              }`}
+            />
+          )}
+          {beat && (
+            <LyricsEditor
+              open={lyricsEditorOpen}
+              onOpenChange={setLyricsEditorOpen}
+              text={lyrics.text}
+              onSave={(text) => updateLyrics({ text })}
+            />
+          )}
 
           <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-3 bg-gradient-to-b from-black/70 via-black/25 to-transparent px-3 pb-10 pt-4">
             <motion.button
@@ -1718,6 +1788,17 @@ function RecordPage() {
                 label={t("liveFx.label")}
                 onClick={() => setOpenPanel((p) => (p === "voice" ? null : "voice"))}
                 active={openPanel === "voice" || (monitorEnabled && liveFx !== "off")}
+              />
+            )}
+            {beat && (
+              <RailControl
+                icon={<ScrollText className="h-5 w-5" />}
+                label={t("lyrics.title")}
+                onClick={() => {
+                  setOpenPanel(null);
+                  setLyricsEditorOpen(true);
+                }}
+                active={lyricsEditorOpen || hasLyrics(lyrics)}
               />
             )}
             <RailControl

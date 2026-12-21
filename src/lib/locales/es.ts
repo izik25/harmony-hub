@@ -401,6 +401,28 @@ export const es = {
     untitled: "Mi beat",
     stageLabel: "Tu beat",
   },
+  lyrics: {
+    title: "Letra",
+    addOnStage: "Escribe tu letra",
+    editTitle: "Tu letra",
+    editHint:
+      "Escribe o pega la letra. Cada línea aquí es una línea en pantalla; una línea vacía separa estrofas. Pon el nombre de una sección entre corchetes, como [Estribillo].",
+    placeholder: "[Estrofa 1]\nPrimera línea de la canción…",
+    lineCount: "Líneas: {{count}}",
+    cancel: "Cancelar",
+    save: "Guardar",
+    slower: "Más lento",
+    faster: "Más rápido",
+    speed: "Velocidad {{value}}",
+    startHere: "Empezar la letra desde aquí",
+    backToSong: "Volver a donde va la canción",
+    cardEmpty:
+      "Escribe la letra de tu canción: se desplazará frente a ti mientras grabas una capa o corriges una parte.",
+    cardNote:
+      "Se desplaza frente a ti mientras grabas una capa o corriges una parte. Arrástrala para alinearla con la canción.",
+    edit: "Editar letra",
+    write: "Escribir letra",
+  },
   remover: {
     title: "Quitar la voz de una canción",
     desc: "Elige una canción de tu móvil: la IA quita la voz y tú cantas sobre la música. Solo canciones de las que tengas los derechos.",

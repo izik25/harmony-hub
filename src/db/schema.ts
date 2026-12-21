@@ -11,6 +11,7 @@ import {
 } from "drizzle-orm/pg-core";
 import type { SongScale } from "../lib/song-scale";
 import type { VocalLayer } from "../lib/vocal-layer-types";
+import type { Lyrics } from "../lib/lyrics";
 
 export const users = pgTable("users", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -102,6 +103,13 @@ export const posts = pgTable("posts", {
   vocalOffsetMs: integer("vocal_offset_ms").notNull().default(0),
   trimStartMs: integer("trim_start_ms").notNull().default(0),
   trimEndMs: integer("trim_end_ms").notNull().default(0),
+  // The words of a song of your own (lyrics.ts), written on the record stage or in Studio and
+  // scrolled in front of the singer while they sing over their own beat. Empty text for karaoke
+  // takes, whose lyrics are in the video.
+  lyrics: jsonb("lyrics")
+    .$type<Lyrics>()
+    .notNull()
+    .default({ text: "", speed: 3, startSeconds: 0 }),
   coverUrl: text("cover_url").notNull().default(""),
   // A self-recorded (webcam + karaoke) or manually-uploaded performance video. When set, this is
   // what plays in the feed for this post instead of audioUrl + coverUrl — see FeedItem in

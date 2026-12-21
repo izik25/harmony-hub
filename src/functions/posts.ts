@@ -9,6 +9,7 @@ import { SIGNAL } from "@/lib/feed-ranking";
 import { sanitizeLayers } from "@/lib/vocal-layer-types";
 import { isVocalStyle } from "@/lib/vocal-styles";
 import { normalizeTakeEdit } from "@/lib/take-edit";
+import { normalizeLyrics } from "@/lib/lyrics";
 import { del } from "@vercel/blob";
 
 export type FeedPostDTO = {
@@ -233,6 +234,7 @@ export const createDraft = createServerFn({ method: "POST" })
         vocalStyle?: string;
         videoUrl?: string;
         karaokeTrackId?: string;
+        lyrics?: unknown;
       },
   )
   .handler(async ({ data }) => {
@@ -256,6 +258,7 @@ export const createDraft = createServerFn({ method: "POST" })
         vocalStyle: isVocalStyle(data.vocalStyle) ? data.vocalStyle : "natural",
         videoUrl: data.videoUrl ?? "",
         karaokeTrackId: data.karaokeTrackId ?? null,
+        ...(data.lyrics !== undefined ? { lyrics: normalizeLyrics(data.lyrics) } : {}),
         hue: Math.floor(Math.random() * 360),
         credits: { performer: "", writer: "", composer: "", producer: "" },
         status: "draft",
@@ -356,6 +359,24 @@ export const saveDraftStyle = createServerFn({ method: "POST" })
       .returning({ id: posts.id });
     if (updated.length === 0) throw new Error("draftNotFound");
     return { ok: true };
+  });
+
+// The lyrics pad (lyrics.ts): the words, their scroll speed and where in the song they set off.
+export const saveDraftLyrics = createServerFn({ method: "POST" })
+  .validator((input: unknown) => {
+    const data = input as { id?: unknown; lyrics?: unknown };
+    if (typeof data?.id !== "string") throw new Error("draftNotFound");
+    return { id: data.id, lyrics: normalizeLyrics(data.lyrics) };
+  })
+  .handler(async ({ data }) => {
+    const userId = await requireUserId();
+    const updated = await db
+      .update(posts)
+      .set({ lyrics: data.lyrics })
+      .where(and(eq(posts.id, data.id), eq(posts.userId, userId)))
+      .returning({ id: posts.id });
+    if (updated.length === 0) throw new Error("draftNotFound");
+    return data.lyrics;
   });
 
 export const saveDraftEdit = createServerFn({ method: "POST" })

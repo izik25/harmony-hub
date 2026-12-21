@@ -399,6 +399,28 @@ export const tr = {
     untitled: "Beat'im",
     stageLabel: "Beat'in",
   },
+  lyrics: {
+    title: "Şarkı sözü",
+    addOnStage: "Sözlerini yaz",
+    editTitle: "Sözlerin",
+    editHint:
+      "Sözleri yaz ya da yapıştır. Buradaki her satır ekranda bir satırdır; boş satır kıtaları ayırır. Bölüm adını köşeli parantez içine yaz, örneğin [Nakarat].",
+    placeholder: "[Kıta 1]\nŞarkının ilk satırı…",
+    lineCount: "Satır: {{count}}",
+    cancel: "İptal",
+    save: "Kaydet",
+    slower: "Daha yavaş",
+    faster: "Daha hızlı",
+    speed: "Hız {{value}}",
+    startHere: "Sözleri buradan başlat",
+    backToSong: "Şarkının olduğu yere dön",
+    cardEmpty:
+      "Şarkının sözlerini yaz — bir katman kaydederken ya da bir bölümü düzeltirken önünde kayacak.",
+    cardNote:
+      "Bir katman kaydederken ya da bir bölümü düzeltirken önünde kayar. Şarkıyla hizalamak için sürükle.",
+    edit: "Sözleri düzenle",
+    write: "Söz yaz",
+  },
   remover: {
     title: "Şarkıdan vokali kaldır",
     desc: "Telefonundan bir şarkı seç — yapay zekâ sesi çıkarır, sen de müziğin üstüne söylersin. Yalnızca hakkına sahip olduğun şarkılar.",

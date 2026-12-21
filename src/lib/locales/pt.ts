@@ -400,6 +400,28 @@ export const pt = {
     untitled: "Meu beat",
     stageLabel: "Seu beat",
   },
+  lyrics: {
+    title: "Letra",
+    addOnStage: "Escreva sua letra",
+    editTitle: "Sua letra",
+    editHint:
+      "Escreva ou cole a letra. Cada linha aqui é uma linha na tela; uma linha vazia separa as estrofes. Coloque o nome de uma parte entre colchetes, como [Refrão].",
+    placeholder: "[Estrofe 1]\nPrimeira linha da música…",
+    lineCount: "Linhas: {{count}}",
+    cancel: "Cancelar",
+    save: "Salvar",
+    slower: "Mais devagar",
+    faster: "Mais rápido",
+    speed: "Velocidade {{value}}",
+    startHere: "Começar a letra daqui",
+    backToSong: "Voltar para onde a música está",
+    cardEmpty:
+      "Escreva a letra da sua música — ela vai rolar na sua frente enquanto você grava uma camada ou corrige um trecho.",
+    cardNote:
+      "Ela rola na sua frente enquanto você grava uma camada ou corrige um trecho. Arraste para alinhar com a música.",
+    edit: "Editar letra",
+    write: "Escrever letra",
+  },
   remover: {
     title: "Tirar a voz de uma música",
     desc: "Escolha uma música do celular — a IA tira a voz e você canta por cima. Só músicas das quais você tem os direitos.",

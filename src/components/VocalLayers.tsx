@@ -56,6 +56,8 @@ import { ScrollSafeRange } from "@/components/ScrollSafeRange";
 import { Segmented } from "@/components/Segmented";
 import { LogoPulse } from "@/components/LogoPulse";
 import { LiveFxPicker, useLiveFxPreference } from "@/components/LiveFxPicker";
+import { LyricsPrompter } from "@/components/LyricsPad";
+import type { Lyrics } from "@/lib/lyrics";
 
 /** Seconds of the take played before the layer's start point, so the singer comes in on time. */
 const PREROLL_SECONDS = 2;
@@ -645,6 +647,8 @@ export function VocalLayersPanel({
   playing,
   disabled,
   karaoke,
+  lyrics,
+  onLyricsChange,
 }: {
   state: VocalLayersState;
   duration: number;
@@ -656,6 +660,10 @@ export function VocalLayersPanel({
   /** The karaoke video the take was sung over and where the take's 0 sits in it — shown muted
    * while a layer records, for the lyrics. */
   karaoke: { url: string; offsetSeconds: number } | null;
+  /** A song of your own's words (LyricsPad.tsx), scrolled while a layer records — where a karaoke
+   * take shows its video. */
+  lyrics?: Lyrics | null;
+  onLyricsChange?: (patch: Partial<Lyrics>) => void;
 }) {
   const { t } = useTranslation();
   const [kind, setKind] = useState<LayerKind>("double");
@@ -786,6 +794,17 @@ export function VocalLayersPanel({
             );
           })}
         </ul>
+      )}
+
+      {!karaoke && lyrics && onLyricsChange && (phase === "arming" || phase === "recording") && (
+        <LyricsPrompter
+          lyrics={lyrics}
+          onChange={onLyricsChange}
+          getTime={() => currentTimeRef.current}
+          live={phase === "recording"}
+          variant="card"
+          className="mt-3 h-64 rounded-xl bg-[var(--surface-sunken)] pb-2 pt-1"
+        />
       )}
 
       {karaoke && (

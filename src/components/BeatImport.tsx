@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, Disc3, Loader2 } from "lucide-react";
 import { LevelMeter } from "@/components/LevelMeter";
@@ -75,31 +75,53 @@ export function BeatDoor({
 }
 
 /** What the stage shows behind the controls for a beat, where a karaoke track has its lyrics
- * video: a record that turns while the take runs, over the app's stage-light glow. */
-export function BeatStage({ live }: { live: boolean }) {
+ * video: a record that turns while the take runs, over the app's stage-light glow. With lyrics
+ * written (LyricsPad.tsx) the words take the middle of the stage and only the glow stays; `action`
+ * is a button shown under the record (the way into the lyrics pad). */
+export function BeatStage({
+  live,
+  withLyrics = false,
+  action,
+}: {
+  live: boolean;
+  withLyrics?: boolean;
+  action?: ReactNode;
+}) {
   const { t } = useTranslation();
   return (
-    <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden bg-black">
-      <div className="absolute -start-24 top-[18%] h-72 w-72 rounded-full bg-brand-coral/25 blur-3xl" />
-      <div className="absolute -end-24 top-[34%] h-72 w-72 rounded-full bg-brand-indigo/25 blur-3xl" />
-      <div className="absolute inset-0 flex flex-col items-center justify-center gap-5 pb-44">
-        <div
-          className={cn(
-            "relative grid h-56 w-56 place-items-center rounded-full shadow-2xl ring-1 ring-white/10",
-            "bg-[repeating-radial-gradient(circle_at_center,#17171c_0,#17171c_2px,#0c0c10_3px,#0c0c10_5px)]",
-            live && "animate-[spin_5s_linear_infinite] motion-reduce:animate-none",
-          )}
-        >
-          <div className="absolute inset-0 rounded-full bg-[conic-gradient(from_40deg,transparent_0deg,rgba(255,255,255,0.09)_40deg,transparent_90deg,transparent_180deg,rgba(255,255,255,0.06)_220deg,transparent_270deg)]" />
-          <div className="relative grid h-20 w-20 place-items-center rounded-full bg-brand-coral">
-            <div className="h-3 w-3 rounded-full bg-black" />
+    <div className="pointer-events-none absolute inset-0 overflow-hidden bg-black">
+      <div
+        aria-hidden
+        className="absolute -start-24 top-[18%] h-72 w-72 rounded-full bg-brand-coral/25 blur-3xl"
+      />
+      <div
+        aria-hidden
+        className="absolute -end-24 top-[34%] h-72 w-72 rounded-full bg-brand-indigo/25 blur-3xl"
+      />
+      {!withLyrics && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-5 pb-44">
+          <div
+            aria-hidden
+            className={cn(
+              "relative grid h-56 w-56 place-items-center rounded-full shadow-2xl ring-1 ring-white/10",
+              "bg-[repeating-radial-gradient(circle_at_center,#17171c_0,#17171c_2px,#0c0c10_3px,#0c0c10_5px)]",
+              live && "animate-[spin_5s_linear_infinite] motion-reduce:animate-none",
+            )}
+          >
+            <div className="absolute inset-0 rounded-full bg-[conic-gradient(from_40deg,transparent_0deg,rgba(255,255,255,0.09)_40deg,transparent_90deg,transparent_180deg,rgba(255,255,255,0.06)_220deg,transparent_270deg)]" />
+            <div className="relative grid h-20 w-20 place-items-center rounded-full bg-brand-coral">
+              <div className="h-3 w-3 rounded-full bg-black" />
+            </div>
           </div>
+          <p aria-hidden className="text-xs font-semibold uppercase tracking-[0.2em] text-white/70">
+            {t("beat.stageLabel")}
+          </p>
+          <div aria-hidden>
+            <LevelMeter live={live} resting={!live} bars={24} className="h-12 w-48" />
+          </div>
+          {action && <div className="pointer-events-auto">{action}</div>}
         </div>
-        <p className="text-xs font-semibold uppercase tracking-[0.2em] text-white/70">
-          {t("beat.stageLabel")}
-        </p>
-        <LevelMeter live={live} resting={!live} bars={24} className="h-12 w-48" />
-      </div>
+      )}
     </div>
   );
 }

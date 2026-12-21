@@ -402,6 +402,28 @@ export const fr = {
     untitled: "Mon beat",
     stageLabel: "Ton beat",
   },
+  lyrics: {
+    title: "Paroles",
+    addOnStage: "Écris tes paroles",
+    editTitle: "Tes paroles",
+    editHint:
+      "Écris ou colle les paroles. Chaque ligne ici est une ligne à l'écran ; une ligne vide sépare les couplets. Mets le nom d'une partie entre crochets, comme [Refrain].",
+    placeholder: "[Couplet 1]\nPremière ligne de la chanson…",
+    lineCount: "Lignes : {{count}}",
+    cancel: "Annuler",
+    save: "Enregistrer",
+    slower: "Plus lent",
+    faster: "Plus rapide",
+    speed: "Vitesse {{value}}",
+    startHere: "Lancer les paroles d'ici",
+    backToSong: "Revenir à l'endroit de la chanson",
+    cardEmpty:
+      "Écris les paroles de ta chanson : elles défileront devant toi quand tu enregistres une couche ou corriges un passage.",
+    cardNote:
+      "Elles défilent devant toi quand tu enregistres une couche ou corriges un passage. Fais-les glisser pour les caler sur la chanson.",
+    edit: "Modifier les paroles",
+    write: "Écrire les paroles",
+  },
   remover: {
     title: "Retirer la voix d’une chanson",
     desc: "Choisis une chanson sur ton téléphone — l’IA retire la voix et tu chantes sur la musique. Uniquement des chansons dont tu as les droits.",

@@ -402,6 +402,28 @@ export const it = {
     untitled: "Il mio beat",
     stageLabel: "Il tuo beat",
   },
+  lyrics: {
+    title: "Testo",
+    addOnStage: "Scrivi il tuo testo",
+    editTitle: "Il tuo testo",
+    editHint:
+      "Scrivi o incolla il testo. Ogni riga qui è una riga sullo schermo; una riga vuota separa le strofe. Metti il nome di una sezione tra parentesi quadre, come [Ritornello].",
+    placeholder: "[Strofa 1]\nPrima riga della canzone…",
+    lineCount: "Righe: {{count}}",
+    cancel: "Annulla",
+    save: "Salva",
+    slower: "Più lento",
+    faster: "Più veloce",
+    speed: "Velocità {{value}}",
+    startHere: "Fai partire il testo da qui",
+    backToSong: "Torna al punto della canzone",
+    cardEmpty:
+      "Scrivi il testo della tua canzone: scorrerà davanti a te mentre registri uno strato o correggi un passaggio.",
+    cardNote:
+      "Scorre davanti a te mentre registri uno strato o correggi un passaggio. Trascinalo per allinearlo alla canzone.",
+    edit: "Modifica testo",
+    write: "Scrivi testo",
+  },
   remover: {
     title: "Togli la voce da una canzone",
     desc: "Scegli una canzone dal telefono: l’IA toglie la voce e tu canti sulla musica. Solo canzoni di cui hai i diritti.",

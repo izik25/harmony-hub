@@ -392,6 +392,28 @@ export const ja = {
     untitled: "マイビート",
     stageLabel: "あなたのビート",
   },
+  lyrics: {
+    title: "歌詞",
+    addOnStage: "歌詞を書く",
+    editTitle: "あなたの歌詞",
+    editHint:
+      "歌詞を書くか貼り付けてください。ここでの1行が画面の1行になり、空行で番を区切ります。セクション名は [サビ] のように角かっこで。",
+    placeholder: "[1番]\n歌の最初の行…",
+    lineCount: "行数: {{count}}",
+    cancel: "キャンセル",
+    save: "保存",
+    slower: "遅く",
+    faster: "速く",
+    speed: "速さ {{value}}",
+    startHere: "ここから歌詞を始める",
+    backToSong: "曲の位置に戻る",
+    cardEmpty:
+      "自分の曲の歌詞を書きましょう。レイヤーの録音やパートの修正中に目の前でスクロールします。",
+    cardNote:
+      "レイヤーの録音やパートの修正中に目の前でスクロールします。ドラッグして曲に合わせられます。",
+    edit: "歌詞を編集",
+    write: "歌詞を書く",
+  },
   remover: {
     title: "曲からボーカルを消す",
     desc: "スマホの曲を選ぶと、AIが歌声を取り除き、その演奏に合わせて歌えます。権利を持っている曲のみ使用してください。",

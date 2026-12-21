@@ -15,6 +15,8 @@ import { MIC_CONSTRAINTS } from "@/lib/layer-capture";
 import { translateServerError } from "@/lib/i18n";
 import { LogoPulse } from "@/components/LogoPulse";
 import { ScrollSafeRange } from "@/components/ScrollSafeRange";
+import { LyricsPrompter } from "@/components/LyricsPad";
+import type { Lyrics } from "@/lib/lyrics";
 
 // The mic is opened with the take's own settings (MIC_CONSTRAINTS, the same as record.tsx's): AEC
 // off (it forces a different, speaker-routing audio session on Android), NS/AGC off (the noise
@@ -66,6 +68,10 @@ export function FixSectionEditor({
   // selfie camera, and saving splices both the audio (rawVocalUrl, unchanged path) and this video
   // in lockstep (see video-splice.ts) so the fix shows up in both.
   videoUrl,
+  // A song of your own's words (LyricsPad.tsx), scrolled at the point being fixed — where a karaoke
+  // take shows its video.
+  lyrics,
+  onLyricsChange,
   onSaved,
   onClose,
 }: {
@@ -81,6 +87,8 @@ export function FixSectionEditor({
   backingGain: number;
   initialStartFraction?: number;
   videoUrl?: string;
+  lyrics?: Lyrics | null;
+  onLyricsChange?: (patch: Partial<Lyrics>) => void;
   onSaved: (urls: { audioUrl: string; rawVocalUrl: string; videoUrl?: string }) => void;
   onClose: () => void;
 }) {
@@ -114,15 +122,30 @@ export function FixSectionEditor({
   // it (the skipped intro, or a "choose a part" start), and the take runs recordLatencySeconds
   // behind what the singer heard. Seeking the backing to the take's own time played a different
   // part of the song (and the lyrics for it) than the one being fixed.
-  const backingAt = (takeSeconds: number) =>
-    Math.max(
-      0,
-      takeSeconds +
-        (backingStartOffsetSeconds ?? 0) -
-        (recordLatencySeconds ?? 0) +
-        vocalOffsetSeconds +
-        (backingPitchSemitones !== 0 ? PITCH_SHIFT_DELAY_SECONDS : 0),
-    );
+  const backingLead =
+    (backingStartOffsetSeconds ?? 0) -
+    (recordLatencySeconds ?? 0) +
+    vocalOffsetSeconds +
+    (backingPitchSemitones !== 0 ? PITCH_SHIFT_DELAY_SECONDS : 0);
+  const backingAt = (takeSeconds: number) => Math.max(0, takeSeconds + backingLead);
+
+  // Where the take is, for the lyrics: the take's own player while marking and cueing; once the
+  // mic is open that player is stopped, so the backing's clock (or, with no backing, the time
+  // since recording began).
+  const recordWallRef = useRef(0);
+  const showLyrics =
+    !!lyrics &&
+    !!onLyricsChange &&
+    !backingIsVideo &&
+    (phase === "marking" || phase === "cueing" || phase === "recording");
+  const lyricsTime = () => {
+    if (phase === "recording") {
+      const backing = backingRef.current;
+      if (backingTrackUrl && backing && !backing.paused) return backing.currentTime - backingLead;
+      return (start ?? 0) + (performance.now() - recordWallRef.current) / 1000;
+    }
+    return audioRef.current?.currentTime ?? currentTime;
+  };
 
   // The backing in the take's key. Built once (an element can only ever get one
   // MediaElementAudioSourceNode) and only for a key-changed take — anything else plays natively.
@@ -234,6 +257,7 @@ export function FixSectionEditor({
       };
       mediaRecorderRef.current = recorder;
       recorder.start();
+      recordWallRef.current = performance.now();
       setPhase("recording");
       setElapsed(0);
       elapsedTimerRef.current = setInterval(() => setElapsed((s) => s + 1), 1000);
@@ -410,8 +434,19 @@ export function FixSectionEditor({
         </button>
       </div>
 
-      {(backingTrackUrl || videoUrl) && (
+      {(showLyrics || backingTrackUrl || videoUrl) && (
         <div className="relative">
+          {showLyrics && (
+            // The selfie preview below sits in this box's corner, beside the speed buttons.
+            <LyricsPrompter
+              lyrics={lyrics}
+              onChange={onLyricsChange}
+              getTime={lyricsTime}
+              live={playing || phase === "cueing" || phase === "recording"}
+              variant="card"
+              className="mt-2 h-72 rounded-xl bg-[var(--surface-sunken)] pb-2 pt-1"
+            />
+          )}
           {backingTrackUrl && (
             // Visible (and synced to the vocal) during marking/cueing/recording so the karaoke
             // lyrics baked into this video are on screen at the exact point being fixed — muted
