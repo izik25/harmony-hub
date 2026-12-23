@@ -92,6 +92,8 @@ import {
 } from "@/lib/latency-calibration";
 import { openLiveMonitor, type LiveMonitor } from "@/lib/live-monitor";
 import { outputLatencySeconds } from "@/lib/vocal-chain";
+import { hasNativeEngine, NativeAudio, readNativeTake, type NativeTake } from "@/lib/native-audio";
+import { measureVocalLead, shiftVocal } from "@/lib/take-sync";
 
 export const Route = createFileRoute("/record")({
   // A song page's "Use this sound" button lands here with the track already picked, so recording
@@ -737,6 +739,28 @@ function RecordPage() {
   // when it finds the take's bleed.
   const measuredLatencyRef = useRef(0);
   const latencyRouteRef = useRef<ListenRoute | null>(null);
+  // Inside the Android app a take is recorded by the native engine (native-audio.ts): it plays the
+  // karaoke track's sound itself, the <video> goes muted and only shows the picture, and the mic is
+  // recorded on the same audio stream, so the take is placed against the song from the stream's
+  // own timestamps. The browser recording still runs alongside, as it always has: it's the camera
+  // take's picture, and the fallback if anything native fails. Decided per take, at its start: the
+  // track's sound has to be loaded natively by then, and a key change keeps the browser path (the
+  // engine has no pitch shifter).
+  const [nativeBackingUrl, setNativeBackingUrl] = useState<string | null>(null);
+  const nativeTakeRef = useRef(false);
+  // Set when a native call fails mid-take: that take is saved from the browser recording.
+  const nativeFailedRef = useRef(false);
+  // Where the backing resumes after a cut; a plain resume carries on from where it paused.
+  const nativeFromRef = useRef<number | null>(null);
+  const nativeFinishRef = useRef<Promise<NativeTake | null> | null>(null);
+  // Ends the native take and writes it out; null if there's nothing usable.
+  const finishNativeTake = (): Promise<NativeTake | null> =>
+    NativeAudio.takeFinish()
+      .then((r) => ("empty" in r ? null : r))
+      .catch((err) => {
+        console.warn("[native] take not written", err);
+        return null;
+      });
   const timerRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   // Everything committed before the currently-live MediaRecorder segment — every pause, scrub
   // checkpoint, or confirmed cut folds the live segment into this (see audio-splice.ts) and
@@ -794,6 +818,9 @@ function RecordPage() {
   // Hearing yourself only ever runs through headphones — out of a phone speaker it just feeds
   // back into the mic — so without them it stays off and its rail button isn't shown at all.
   const [headphonesOn, setHeadphonesOn] = useState(false);
+  // For the recorder-setup effect, which doesn't re-run when headphones come and go.
+  const headphonesOnRef = useRef(false);
+  headphonesOnRef.current = headphonesOn;
   const monitorActive = phase === "recording" || phase === "paused" || countdown !== null;
   const monitorOn = monitorEnabled && headphonesOn;
   // With headphones on, hearing yourself starts as soon as the stage is up — the moment its button
@@ -997,8 +1024,9 @@ function RecordPage() {
   // left their own (monitored) voice sitting on top of it, which made any delay in that voice
   // stand out and made it harder to stay on the beat.
   useEffect(() => {
-    if (videoRef.current)
-      videoRef.current.volume = phase === "recording" && !headphonesOn ? 0.35 : 1;
+    const gain = phase === "recording" && !headphonesOn ? 0.35 : 1;
+    if (videoRef.current) videoRef.current.volume = gain;
+    if (nativeTakeRef.current) NativeAudio.setBackingGain({ gain }).catch(() => {});
   }, [phase, selectedTrack, headphonesOn]);
 
   // Turns a finished take straight into a Studio session: uploads the raw take, creates the draft
@@ -1011,7 +1039,16 @@ function RecordPage() {
   //
   // saveTakeDraft is the upload-and-store half, shared with an unfinished take left behind
   // (keepUnfinishedTake), which waits in Drafts instead of being lost.
-  const saveTakeDraft = async (rawBlob: Blob) => {
+  const saveTakeDraft = async (rawBlob: Blob, nativeTake?: Promise<NativeTake | null> | null) => {
+    const native = nativeTake ? await nativeTake : null;
+    if (native) {
+      try {
+        return await saveNativeTakeDraft(rawBlob, native);
+      } catch (err) {
+        // The browser's own recording of the same take is right here: save that instead.
+        console.warn("[native] saving the native take failed; using the browser recording", err);
+      }
+    }
     // rawBlob is WAV whenever an audio-only take went through a rewind/cut checkpoint (see
     // audio-splice.ts), a video file for a camera take, and plain WebM otherwise — name it to
     // match what it actually is. A camera take's video track rides along; Studio and
@@ -1049,6 +1086,48 @@ function RecordPage() {
       },
     });
   };
+  // A take the app recorded natively: its vocal is the engine's WAV, placed against the song from
+  // the audio stream's timestamps (native-audio.ts), so no latency guess or per-phone correction
+  // goes on top. A camera take keeps the browser's recording for its picture, and the vocal is
+  // shifted onto that video's timeline (take-sync.ts), since Studio plays the two together.
+  const saveNativeTakeDraft = async (rawBlob: Blob, native: NativeTake) => {
+    let vocal = await readNativeTake(native);
+    let latency = segmentStart - native.heardStartSeconds;
+    const filmed = cameraEnabled && rawBlob.type.startsWith("video");
+    if (filmed) {
+      const lead = await measureVocalLead(rawBlob, vocal).catch(() => null);
+      console.info("[native] vocal lead over the video", lead);
+      if (lead != null) {
+        vocal = await shiftVocal(vocal, lead);
+        latency -= lead;
+      }
+    }
+    console.info("[native] take", { ...native, recordLatency: latency });
+    const rawExt = rawBlob.type.includes("mp4") ? "mp4" : "webm";
+    const [vocalUp, videoUp, beatUrl] = await Promise.all([
+      smartUploadMedia(vocal, `recording-raw-${Date.now()}.wav`),
+      filmed ? smartUploadMedia(rawBlob, `recording-video-${Date.now()}.${rawExt}`) : undefined,
+      beat ? (beatUploadRef.current ?? uploadBeat(beat)) : undefined,
+    ]);
+    rememberMedia(vocalUp.url, vocal);
+    if (videoUp) rememberMedia(videoUp.url, rawBlob);
+    return createDraft({
+      data: {
+        audioUrl: vocalUp.url,
+        rawVocalUrl: vocalUp.url,
+        videoUrl: videoUp?.url,
+        backingTrackUrl: beat ? beatUrl : selectedTrack?.videoUrl,
+        backingStartOffsetSeconds: segmentStart,
+        recordLatencyMs: Math.round(latency * 1000),
+        backingPitchSemitones: pitchSemitones,
+        karaokeTrackId: beat ? undefined : selectedTrack?.id,
+        lyrics: beat && hasLyrics(lyrics) ? lyrics : undefined,
+        title: selectedTrack
+          ? [selectedTrack.artist, selectedTrack.title].filter(Boolean).join(" — ")
+          : undefined,
+      },
+    });
+  };
   const saveTakeDraftRef = useRef(saveTakeDraft);
   saveTakeDraftRef.current = saveTakeDraft;
 
@@ -1057,7 +1136,7 @@ function RecordPage() {
       // Studio needs the whole backing track first thing; start pulling it now, alongside the
       // upload, instead of after Studio opens.
       if (selectedTrack?.videoUrl && !beat) prefetchMedia(selectedTrack.videoUrl);
-      return saveTakeDraft(rawBlob);
+      return saveTakeDraft(rawBlob, nativeFailedRef.current ? null : nativeFinishRef.current);
     },
     onSuccess: (draft) => navigate({ to: "/studio", search: { draftId: draft.id } }),
     onError: (e: Error, rawBlob) => {
@@ -1185,7 +1264,7 @@ function RecordPage() {
       }
       recorder.onstart = (e) => {
         const video = videoRef.current;
-        if (!fresh || !video || cancelled) return;
+        if (!fresh || !video || cancelled || nativeTakeRef.current) return;
         currentRoute()
           .then((route) => {
             latencyRouteRef.current = route;
@@ -1215,6 +1294,20 @@ function RecordPage() {
       recorder.start();
       mediaRecorderRef.current = recorder;
       spliceRef.current = splice;
+      if (nativeTakeRef.current) {
+        // A fresh take starts the song at the chosen start, a cut at the cut, a resume where the
+        // backing paused.
+        const from = fresh ? segmentStart : (nativeFromRef.current ?? undefined);
+        nativeFromRef.current = null;
+        NativeAudio.recordStart({
+          fromSeconds: from,
+          backingGain: headphonesOnRef.current ? 1 : 0.35,
+        }).catch((err) => {
+          console.warn("[native] take segment not started", err);
+          nativeFailedRef.current = true;
+          if (videoRef.current) videoRef.current.muted = false;
+        });
+      }
     };
     const waitForStream = setInterval(tryStart, 100);
     // Checked right away too, not just on the first 100ms tick: on a resume the mic is already
@@ -1238,7 +1331,19 @@ function RecordPage() {
     if (fresh) {
       setSeconds(0);
       baseBlobRef.current = null; // a genuinely fresh take, not a continue-after-checkpoint
+      nativeTakeRef.current =
+        !!nativeBackingUrl &&
+        nativeBackingUrl === selectedTrack?.videoUrl &&
+        !beat &&
+        pitchSemitones === 0;
+      nativeFailedRef.current = false;
+      nativeFromRef.current = null;
+      nativeFinishRef.current = null;
+      if (nativeTakeRef.current) NativeAudio.takeDiscard().catch(() => {});
     }
+    // A native take's sound comes from the app; the video only shows the picture.
+    if (videoRef.current)
+      videoRef.current.muted = nativeTakeRef.current && !nativeFailedRef.current;
     // Kicked off synchronously, right inside this click handler, rather than left to the
     // recorder-setup effect below (which only runs once the mic stream is ready, a beat later on
     // its own polling interval). Playing a <video> WITH sound has to happen inside the actual user
@@ -1308,6 +1413,8 @@ function RecordPage() {
   // once that fold-in has finished — callers that need baseBlobRef to be current (finishing,
   // starting a new scrub) await this instead of racing the async decode/encode.
   const stopRecorder = (mode: "checkpoint" | "finish"): Promise<void> => {
+    // The native segment ends (and the app's backing stops) in the same moment.
+    if (nativeTakeRef.current) NativeAudio.recordStop().catch(() => {});
     const recorder = mediaRecorderRef.current;
     if (!recorder || recorder.state !== "recording") return commitChainRef.current;
     const promise = new Promise<void>((resolve) => {
@@ -1327,6 +1434,10 @@ function RecordPage() {
   const finishRecording = async () => {
     setFinishing(true);
     videoRef.current?.pause();
+    if (nativeTakeRef.current) NativeAudio.recordStop().catch(() => {});
+    if (nativeTakeRef.current && !nativeFailedRef.current) {
+      nativeFinishRef.current = finishNativeTake();
+    }
     if (mediaRecorderRef.current?.state === "recording") {
       // Stopped right away rather than after awaiting an earlier pause's commit — onstop's
       // commitChainRef queue already orders it after that, and waiting first kept recording a
@@ -1437,6 +1548,10 @@ function RecordPage() {
       baseBlobRef.current = blob;
       setSeconds(Math.round(exact));
       if (videoRef.current) videoRef.current.currentTime = segmentStart + target;
+      if (nativeTakeRef.current) {
+        NativeAudio.takeTrim({ seconds: target }).catch(() => {});
+        nativeFromRef.current = segmentStart + target;
+      }
     } catch (err) {
       console.error(err);
       toast.error(t("record.cutFailed"));
@@ -1455,6 +1570,10 @@ function RecordPage() {
   // underneath and the first song's audio still sitting in baseBlobRef to be appended to.
   const discardTake = () => {
     takeRef.current += 1;
+    if (nativeTakeRef.current) NativeAudio.takeDiscard().catch(() => {});
+    nativeTakeRef.current = false;
+    nativeFinishRef.current = null;
+    if (videoRef.current) videoRef.current.muted = false;
     const recorder = mediaRecorderRef.current;
     mediaRecorderRef.current = null;
     if (recorder && recorder.state !== "inactive") recorder.stop();
@@ -1481,6 +1600,9 @@ function RecordPage() {
     const take = takeRef.current;
     const kept = keptTakesRef.current;
     kept.set(take, baseBlobRef.current);
+    // Written out now, before discardTake clears the engine's take.
+    const nativeTake =
+      nativeTakeRef.current && !nativeFailedRef.current ? finishNativeTake() : null;
     // No longer the stage's take: a checkpoint still in flight lands in `kept` from here on.
     takeRef.current += 1;
     // Checkpoints already queued for this take; nothing joins the queue for it after this.
@@ -1510,7 +1632,7 @@ function RecordPage() {
         let blob = kept.get(take) ?? null;
         if (last) blob = (await splice.commitCheckpoint(blob, last)).blob;
         if (!blob) return;
-        const draft = await save(blob);
+        const draft = await save(blob, nativeTake);
         queryClient.invalidateQueries({ queryKey: ["myDrafts"] });
         toast.success(t("record.takeKeptAsDraft"), {
           action: {
@@ -1531,6 +1653,51 @@ function RecordPage() {
   const keepUnfinishedTakeRef = useRef(keepUnfinishedTake);
   keepUnfinishedTakeRef.current = keepUnfinishedTake;
   useEffect(() => () => keepUnfinishedTakeRef.current(), []);
+
+  // Inside the app, the stage's karaoke track is decoded into the native engine as soon as the
+  // stage opens, so it's ready by the time the 3-2-1 ends. Declared after the unmount effect
+  // above on purpose: leaving the page keeps an unfinished take first, then this unloads.
+  const stageTrackUrl =
+    selectedTrack && !beat && !pendingTrack && /^https?:/.test(selectedTrack.videoUrl ?? "")
+      ? selectedTrack.videoUrl
+      : null;
+  useEffect(() => {
+    if (!stageTrackUrl) return;
+    let cancelled = false;
+    hasNativeEngine().then((ok) => {
+      if (!ok || cancelled) return;
+      NativeAudio.loadBacking({ url: stageTrackUrl })
+        .then(({ durationSeconds }) => {
+          console.info("[native] backing loaded", durationSeconds);
+          if (!cancelled) setNativeBackingUrl(stageTrackUrl);
+        })
+        .catch((err) => console.warn("[native] backing not loaded", err));
+    });
+    return () => {
+      cancelled = true;
+      setNativeBackingUrl(null);
+      hasNativeEngine().then((ok) => {
+        if (ok) NativeAudio.unloadBacking().catch(() => {});
+      });
+    };
+  }, [stageTrackUrl]);
+
+  // A native take's picture follows the app's sound: the muted video is nudged back whenever it
+  // drifts from where the backing actually is.
+  useEffect(() => {
+    if (phase !== "recording" || !nativeTakeRef.current) return;
+    const id = setInterval(() => {
+      if (nativeFailedRef.current) return;
+      NativeAudio.position()
+        .then(({ seconds, playing }) => {
+          const video = videoRef.current;
+          if (!video || !playing || video.seeking) return;
+          if (Math.abs(video.currentTime - seconds) > 0.15) video.currentTime = seconds;
+        })
+        .catch(() => {});
+    }, 300);
+    return () => clearInterval(id);
+  }, [phase]);
 
   const keepAfterSegmentStart = (e: React.SyntheticEvent<HTMLVideoElement>) => {
     const v = e.currentTarget;

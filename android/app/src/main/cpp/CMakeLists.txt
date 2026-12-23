@@ -5,5 +5,5 @@ set(CMAKE_CXX_STANDARD 17)
 
 find_package(oboe REQUIRED CONFIG)
 
-add_library(native-monitor SHARED native_monitor.cpp)
+add_library(native-monitor SHARED audio_engine.cpp)
 target_link_libraries(native-monitor oboe::oboe android log)

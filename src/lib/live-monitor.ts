@@ -27,7 +27,9 @@
  * is rebuilt.
  */
 
-import { Capacitor, registerPlugin } from "@capacitor/core";
+import { hasNativeMonitor, NativeAudio } from "@/lib/native-audio";
+
+export { hasNativeMonitor };
 
 // How loud the monitor feeds your voice into the headphones. Fixed, with no settings to dial in:
 // the monitor just works as soon as headphones are on. A version that added +10dB of makeup gain
@@ -69,23 +71,6 @@ export type LiveMonitor = {
   dispose: () => void;
 };
 
-type NativeMonitorPlugin = {
-  start(options: { gain: number }): Promise<{
-    inputLatencyMs: number;
-    outputLatencyMs: number;
-    sampleRate: number;
-    inputExclusive: boolean;
-    outputExclusive: boolean;
-  }>;
-  stop(): Promise<void>;
-};
-const NativeMonitor = registerPlugin<NativeMonitorPlugin>("NativeMonitor");
-
-/** True inside the Android app (capacitor.config.ts), where the monitor runs natively. */
-export function hasNativeMonitor(): boolean {
-  return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable("NativeMonitor");
-}
-
 /**
  * Opens the monitor wherever it runs best. Inside the Android app: the native one
  * (android/app/src/main/cpp/native_monitor.cpp), mic straight to the headphones through Oboe/AAudio,
@@ -99,7 +84,7 @@ export async function openLiveMonitor(
   onEnded?: () => void,
 ): Promise<LiveMonitor> {
   if (hasNativeMonitor()) {
-    const info = await NativeMonitor.start({ gain: MONITOR_GAIN });
+    const info = await NativeAudio.start({ gain: MONITOR_GAIN });
     console.info("[monitor] native", info);
     let stopped = false;
     return {
@@ -107,7 +92,7 @@ export async function openLiveMonitor(
       dispose: () => {
         if (stopped) return;
         stopped = true;
-        NativeMonitor.stop().catch(() => {});
+        NativeAudio.stop().catch(() => {});
       },
     };
   }
