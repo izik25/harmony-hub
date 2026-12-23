@@ -224,12 +224,18 @@ function googleAuthStateCookieHeader(value: string, maxAge: number): string {
   return `${GOOGLE_AUTH_STATE_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
 }
 
-function readGoogleAuthStateCookie(request: Request): { state: string; returnTo: string } | null {
+function readGoogleAuthStateCookie(
+  request: Request,
+): { state: string; returnTo: string; app?: boolean } | null {
   const cookieHeader = request.headers.get("cookie") ?? "";
   const match = cookieHeader.match(/(?:^|;\s*)sona_google_auth_state=([^;]+)/);
   if (!match) return null;
   try {
-    return JSON.parse(decodeURIComponent(match[1])) as { state: string; returnTo: string };
+    return JSON.parse(decodeURIComponent(match[1])) as {
+      state: string;
+      returnTo: string;
+      app?: boolean;
+    };
   } catch {
     return null;
   }
@@ -240,15 +246,22 @@ function sessionCookieHeader(token: string): string {
   return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}${secure}`;
 }
 
-async function createRawSession(userId: string): Promise<string> {
+async function createRawSession(
+  userId: string,
+  ttlSeconds: number = SESSION_TTL_SECONDS,
+): Promise<string> {
   const token = randomUUID() + randomUUID();
-  const expiresAt = new Date(Date.now() + SESSION_TTL_SECONDS * 1000);
+  const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
   await db.insert(sessions).values({ id: token, userId, expiresAt });
   return token;
 }
 
 async function uniqueHandleFromGoogleProfile(base: string): Promise<string> {
-  const cleaned = base.toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 20) || "user";
+  const cleaned =
+    base
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, "")
+      .slice(0, 20) || "user";
   let handle = cleaned;
   let suffix = 0;
   for (;;) {
@@ -277,7 +290,9 @@ async function upsertGoogleUser(profile: {
     }
   }
 
-  const handle = await uniqueHandleFromGoogleProfile(email?.split("@")[0] || profile.name || "user");
+  const handle = await uniqueHandleFromGoogleProfile(
+    email?.split("@")[0] || profile.name || "user",
+  );
   const [user] = await db
     .insert(users)
     .values({
@@ -298,9 +313,12 @@ async function handleGoogleAuthStart(request: Request): Promise<Response> {
   }
 
   const returnTo = url.searchParams.get("returnTo") || "/";
+  // From the Android app: the sign-in runs in a Chrome tab (Google refuses sign-in inside an app's
+  // WebView), and the callback hands the session back to the app instead of keeping it in Chrome.
+  const app = url.searchParams.get("app") === "1";
   const state = randomUUID();
   const redirectUri = new URL("/api/auth/google/callback", url.origin).toString();
-  const cookieValue = encodeURIComponent(JSON.stringify({ state, returnTo }));
+  const cookieValue = encodeURIComponent(JSON.stringify({ state, returnTo, app }));
 
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID!,
@@ -366,6 +384,7 @@ async function handleGoogleAuthCallback(request: Request): Promise<Response> {
     };
 
     const userId = await upsertGoogleUser(profile);
+    if (stateCookie.app) return appSignInHandoff(userId, stateCookie.returnTo, clearCookie);
     const token = await createRawSession(userId);
 
     const headers = new Headers();
@@ -377,6 +396,65 @@ async function handleGoogleAuthCallback(request: Request): Promise<Response> {
     console.error(error);
     return fail("exchangeFailed");
   }
+}
+
+// ---- Signing in to the Android app ---------------------------------------------------------------
+//
+// Google's sign-in can't run inside the app's WebView, so it runs in a Chrome tab, and a session
+// made there would stay in Chrome (which is what happened on 2026-12-23: the owner signed in, kept
+// going in Chrome, and never reached the app's native audio). So for the app the callback makes a
+// one-time code instead, a session row that lives 2 minutes, and sends Chrome back to the app with
+// it (studio26://auth). The app opens /api/auth/app-exchange in its own WebView, which swaps the
+// code for a real session there and deletes the code.
+const APP_CODE_TTL_SECONDS = 120;
+
+async function appSignInHandoff(
+  userId: string,
+  returnTo: string,
+  clearCookie: string,
+): Promise<Response> {
+  const code = await createRawSession(userId, APP_CODE_TTL_SECONDS);
+  const query = `code=${encodeURIComponent(code)}&returnTo=${encodeURIComponent(returnTo)}`;
+  const intentUrl = `intent://auth?${query}#Intent;scheme=studio26;package=com.studio26.app;end`;
+  const appUrl = `studio26://auth?${query}`;
+  // Chrome opens an intent:// link straight in the app; the page's button is there in case the
+  // automatic hop is held back.
+  const html = `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Studio26</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#030303;color:#f5f5f5;font-family:system-ui,sans-serif;text-align:center}a{display:inline-block;margin-top:16px;padding:14px 28px;border-radius:999px;background:#f5f5f5;color:#030303;font-weight:700;text-decoration:none}</style></head>
+<body><div><p>מחזירים אותך לאפליקציה…</p><a href="${intentUrl}">חזרה ל־Studio26</a></div>
+<script>location.replace(${JSON.stringify(intentUrl)});setTimeout(function(){location.href=${JSON.stringify(appUrl)}},1500);</script></body></html>`;
+  return new Response(html, {
+    status: 200,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "set-cookie": clearCookie,
+    },
+  });
+}
+
+async function handleAppSignInExchange(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const code = url.searchParams.get("code") ?? "";
+  const rawReturn = url.searchParams.get("returnTo") || "/";
+  // Only paths on this site, never another origin.
+  const returnTo = rawReturn.startsWith("/") && !rawReturn.startsWith("//") ? rawReturn : "/";
+  const fail = () =>
+    new Response(null, {
+      status: 302,
+      headers: { location: new URL("/login?authError=exchangeFailed", url.origin).toString() },
+    });
+  if (!code) return fail();
+  const [pending] = await db.select().from(sessions).where(eq(sessions.id, code));
+  if (!pending) return fail();
+  await db.delete(sessions).where(eq(sessions.id, code));
+  const left = pending.expiresAt.getTime() - Date.now();
+  if (left <= 0 || left > APP_CODE_TTL_SECONDS * 1000) return fail();
+  const token = await createRawSession(pending.userId);
+  const headers = new Headers();
+  headers.set("location", new URL(returnTo, url.origin).toString());
+  headers.append("set-cookie", sessionCookieHeader(token));
+  return new Response(null, { status: 302, headers });
 }
 
 let serverEntryPromise: Promise<ServerEntry> | undefined;
@@ -427,7 +505,9 @@ export default {
         const connectResponse = await handleConnectRequest(request, pathname);
         if (connectResponse) return connectResponse;
         if (pathname === "/api/auth/google/start") return await handleGoogleAuthStart(request);
-        if (pathname === "/api/auth/google/callback") return await handleGoogleAuthCallback(request);
+        if (pathname === "/api/auth/google/callback")
+          return await handleGoogleAuthCallback(request);
+        if (pathname === "/api/auth/app-exchange") return await handleAppSignInExchange(request);
       }
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);

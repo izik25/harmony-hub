@@ -1,3 +1,4 @@
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { useTranslation } from "react-i18next";
 
 function GoogleGlyph() {
@@ -23,11 +24,27 @@ function GoogleGlyph() {
   );
 }
 
+// Inside the Android app Google's sign-in can't run in the app's own WebView. It opens in a Chrome
+// tab (AppAuthPlugin.java), and the server sends the session back into the app at the end
+// (server.ts appSignInHandoff). Without this the sign-in finished in Chrome and the person went on
+// in Chrome, never reaching the app's native audio.
+const AppAuth = registerPlugin<{ openSignIn(options: { url: string }): Promise<void> }>("AppAuth");
+
 export function GoogleAuthButton({ returnTo = "/" }: { returnTo?: string }) {
   const { t } = useTranslation();
+  const href = `/api/auth/google/start?returnTo=${encodeURIComponent(returnTo)}`;
+  const onClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!Capacitor.isNativePlatform() || !Capacitor.isPluginAvailable("AppAuth")) return;
+    e.preventDefault();
+    const url = new URL(`${href}&app=1`, window.location.origin).toString();
+    AppAuth.openSignIn({ url }).catch(() => {
+      window.location.href = href;
+    });
+  };
   return (
     <a
-      href={`/api/auth/google/start?returnTo=${encodeURIComponent(returnTo)}`}
+      href={href}
+      onClick={onClick}
       className="flex w-full items-center justify-center gap-2 rounded-full border border-border bg-background py-3 text-sm font-semibold text-foreground shadow-sm transition hover:bg-muted"
     >
       <GoogleGlyph />
