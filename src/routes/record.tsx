@@ -103,7 +103,6 @@ type KaraokeArtist = Awaited<ReturnType<typeof listKaraokeArtists>>[number];
  * the same way — its videoUrl the local file until it's uploaded. */
 type StageTrack = Pick<KaraokeTrack, "id" | "title" | "artist" | "videoUrl">;
 
-const BAR_COUNT = 48;
 // Legacy Chromium-only constraint names ("goog*") aren't in the standard MediaTrackConstraints
 // type, but are still honored today — and the plain boolean flags alone don't switch off every
 // stage of Chromium's voice processing, so both are set.
@@ -214,15 +213,11 @@ function measureRecordLatency(
 
 /** `active`: the recording mic is open (count-in and take). `monitor`: the live monitor runs — on
  * its own capture, so it can already be on before the take, from the moment the stage opens. */
-function useMicLevels(active: boolean, monitor: boolean) {
-  const [levels, setLevels] = useState<number[]>(() => Array(BAR_COUNT).fill(6));
-  const analyserRef = useRef<AnalyserNode | null>(null);
+function useMicCapture(active: boolean, monitor: boolean) {
   const streamRef = useRef<MediaStream | null>(null);
-  const rafRef = useRef<number>(0);
-  // Both contexts below, kept so resumeAudio() can wake them from inside a tap — a phone suspends
-  // (iOS: "interrupted") a page's AudioContexts while it's backgrounded, and one left suspended
-  // stops the level meter and the monitor after resuming a paused take.
-  const ctxRef = useRef<AudioContext | null>(null);
+  // Kept so resumeAudio() can wake the monitor from inside a tap — a phone suspends (iOS:
+  // "interrupted") a page's AudioContexts while it's backgrounded, and one left suspended stops
+  // the monitor after resuming a paused take.
   const monitorRef = useRef<LiveMonitor | null>(null);
   // Bumped whenever the OS kills a mic track out from under us (app backgrounded mid-pause, an
   // incoming call) so both captures below reopen instead of a resumed take recording a dead track.
@@ -234,7 +229,6 @@ function useMicLevels(active: boolean, monitor: boolean) {
   // The stream MediaRecorder actually records from — nothing else ever touches this track.
   useEffect(() => {
     if (!active) return;
-    let ctx: AudioContext | undefined;
     let cancelled = false;
 
     navigator.mediaDevices
@@ -249,41 +243,20 @@ function useMicLevels(active: boolean, monitor: boolean) {
         stream.getAudioTracks()[0]?.addEventListener("ended", () => {
           if (!cancelled) setRestartKey((k) => k + 1);
         });
-        ctx = new AudioContext();
-        ctxRef.current = ctx;
-        ctx.resume().catch(() => {});
-        const source = ctx.createMediaStreamSource(stream);
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 128;
-        source.connect(analyser);
-        analyserRef.current = analyser;
-
-        const data = new Uint8Array(analyser.frequencyBinCount);
-        const tick = () => {
-          analyser.getByteFrequencyData(data);
-          const bucket = Math.floor(data.length / BAR_COUNT) || 1;
-          const next = Array.from({ length: BAR_COUNT }, (_, i) => {
-            const v = data[i * bucket] ?? 0;
-            return 6 + (v / 255) * 60;
-          });
-          setLevels(next);
-          rafRef.current = requestAnimationFrame(tick);
-        };
-        tick();
+        // Nothing else reads this capture: a level meter used to run here, its own AudioContext
+        // and an analyser redrawn every animation frame, re-rendering this whole page ~60 times
+        // a second through every take while nothing showed the levels. That was a second
+        // real-time audio thread and constant CPU load beside the live monitor; gone (2026-12-23).
       })
       .catch(() => toast.error(i18n.t("record.micDenied")));
 
     return () => {
       cancelled = true;
-      cancelAnimationFrame(rafRef.current);
       streamRef.current?.getTracks().forEach((t) => t.stop());
       // Cleared so the recorder-setup effect waits for the reopened stream rather than starting
       // on the one just stopped.
       streamRef.current = null;
       setMicOpen(false);
-      ctxRef.current = null;
-      ctx?.close();
-      setLevels(Array(BAR_COUNT).fill(6));
     };
   }, [active, restartKey]);
 
@@ -335,12 +308,10 @@ function useMicLevels(active: boolean, monitor: boolean) {
   }, [monitor, restartKey]);
 
   const resumeAudio = () => {
-    ctxRef.current?.resume().catch(() => {});
     monitorRef.current?.resume();
   };
 
   return {
-    levels,
     stream: streamRef,
     resumeAudio,
     micOpen,
@@ -811,7 +782,7 @@ function RecordPage() {
   // shows — not only once a take starts; off again while a finished take plays back.
   const stageOpen = !!selectedTrack && !pendingTrack && phase !== "finished";
   const monitorLive = monitorOn && (stageOpen || monitorActive);
-  const { stream, resumeAudio, micOpen } = useMicLevels(monitorActive, monitorLive);
+  const { stream, resumeAudio, micOpen } = useMicCapture(monitorActive, monitorLive);
 
   // Remember the monitor preference across visits, same as any other studio setting — but only
   // once someone's actually made a choice. No stored value yet means "first time here," which
@@ -2889,6 +2860,9 @@ function RangeScrubber({
 // `<video>` element every tick (via drawImage), so unlike a second video element it can never
 // drift out of sync with whatever the real one is currently doing (playing, paused, mid-scrub).
 // Throttled well below the visible video's own frame rate since it's purely decorative.
+// Width the backdrop is drawn at, in canvas pixels; CSS stretches it over the screen.
+const BACKDROP_PX = 24;
+
 function BlurredVideoBackdrop({
   videoRef,
 }: {
@@ -2913,10 +2887,13 @@ function BlurredVideoBackdrop({
       const video = videoRef.current;
       if (!video || video.readyState < 2 || !video.videoWidth) return;
 
-      const dpr = window.devicePixelRatio || 1;
+      // Drawn tiny (BACKDROP_PX across) and stretched by CSS: the bilinear scale-up is itself the
+      // blur, plus a light CSS blur to smooth the blocks. It used to be drawn at full screen
+      // resolution through a 36px canvas blur filter 12 times a second, heavy work for a phone
+      // while it's also capturing and playing audio, for a purely decorative layer.
       const rect = canvas.getBoundingClientRect();
-      const w = Math.max(1, Math.round(rect.width * dpr));
-      const h = Math.max(1, Math.round(rect.height * dpr));
+      const w = BACKDROP_PX;
+      const h = Math.max(1, Math.round((BACKDROP_PX * rect.height) / Math.max(1, rect.width)));
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
@@ -2925,7 +2902,6 @@ function BlurredVideoBackdrop({
       const scale = Math.max(w / video.videoWidth, h / video.videoHeight);
       const dw = video.videoWidth * scale;
       const dh = video.videoHeight * scale;
-      ctx.filter = "blur(36px)";
       ctx.drawImage(video, (w - dw) / 2, (h - dh) / 2, dw, dh);
     };
     raf = requestAnimationFrame(draw);
@@ -2933,7 +2909,11 @@ function BlurredVideoBackdrop({
   }, [videoRef]);
 
   return (
-    <canvas ref={canvasRef} aria-hidden className="absolute inset-0 h-full w-full opacity-70" />
+    <canvas
+      ref={canvasRef}
+      aria-hidden
+      className="absolute inset-0 h-full w-full scale-110 opacity-70 blur-md"
+    />
   );
 }
 
