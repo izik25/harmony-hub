@@ -22,7 +22,7 @@ import { saveDraftLayers } from "@/functions/posts";
 import { smartUploadMedia } from "@/lib/blob-upload";
 import { fetchMedia } from "@/lib/media-cache";
 import { MIC_CONSTRAINTS, startLayerCapture, type LayerCapture } from "@/lib/layer-capture";
-import { startLiveMonitor, type LiveMonitor } from "@/lib/live-monitor";
+import { openLiveMonitor, type LiveMonitor } from "@/lib/live-monitor";
 import { findHeadphones } from "@/lib/audio-output";
 import {
   alignToLead,
@@ -320,16 +320,15 @@ export function useVocalLayers({
   useEffect(() => {
     if (!monitorOn) return;
     let cancelled = false;
-    let stream: MediaStream | undefined;
     let handle: LiveMonitor | undefined;
     (async () => {
-      const s = await navigator.mediaDevices.getUserMedia({ audio: MIC_CONSTRAINTS });
+      // Native inside the Android app, its own browser capture otherwise (live-monitor.ts).
+      const opened = await openLiveMonitor(MIC_CONSTRAINTS);
       if (cancelled) {
-        s.getTracks().forEach((track) => track.stop());
+        opened.dispose();
         return;
       }
-      stream = s;
-      handle = startLiveMonitor(s);
+      handle = opened;
       monitorRef.current = handle;
       handle.resume();
     })().catch(() => {}); // the monitor is optional: the layer records either way
@@ -337,7 +336,6 @@ export function useVocalLayers({
       cancelled = true;
       if (monitorRef.current === handle) monitorRef.current = null;
       handle?.dispose();
-      stream?.getTracks().forEach((track) => track.stop());
     };
   }, [monitorOn]);
 

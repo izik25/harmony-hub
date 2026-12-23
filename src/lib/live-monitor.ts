@@ -27,6 +27,8 @@
  * is rebuilt.
  */
 
+import { Capacitor, registerPlugin } from "@capacitor/core";
+
 // How loud the monitor feeds your voice into the headphones. Fixed, with no settings to dial in:
 // the monitor just works as soon as headphones are on. A version that added +10dB of makeup gain
 // on top of this distorted and brought the room's hiss up with the voice, and 0.55 on the raw
@@ -66,6 +68,62 @@ export type LiveMonitor = {
   resume: () => void;
   dispose: () => void;
 };
+
+type NativeMonitorPlugin = {
+  start(options: { gain: number }): Promise<{
+    inputLatencyMs: number;
+    outputLatencyMs: number;
+    sampleRate: number;
+    inputExclusive: boolean;
+    outputExclusive: boolean;
+  }>;
+  stop(): Promise<void>;
+};
+const NativeMonitor = registerPlugin<NativeMonitorPlugin>("NativeMonitor");
+
+/** True inside the Android app (capacitor.config.ts), where the monitor runs natively. */
+export function hasNativeMonitor(): boolean {
+  return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable("NativeMonitor");
+}
+
+/**
+ * Opens the monitor wherever it runs best. Inside the Android app: the native one
+ * (android/app/src/main/cpp/native_monitor.cpp), mic straight to the headphones through Oboe/AAudio,
+ * with no Chrome audio pipeline in between, the only way the delay got short enough on the owner's
+ * Samsung (2026-12-23). In a browser: its own getUserMedia capture (never the recorder's track,
+ * see record.tsx) into startLiveMonitor below. dispose() also releases that capture.
+ * `onEnded` fires if the OS kills the browser capture (a call, the app backgrounded).
+ */
+export async function openLiveMonitor(
+  constraints: MediaTrackConstraints,
+  onEnded?: () => void,
+): Promise<LiveMonitor> {
+  if (hasNativeMonitor()) {
+    const info = await NativeMonitor.start({ gain: MONITOR_GAIN });
+    console.info("[monitor] native", info);
+    let stopped = false;
+    return {
+      resume: () => {},
+      dispose: () => {
+        if (stopped) return;
+        stopped = true;
+        NativeMonitor.stop().catch(() => {});
+      },
+    };
+  }
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: constraints });
+  const track = stream.getAudioTracks()[0];
+  if (onEnded) track?.addEventListener("ended", onEnded);
+  const monitor = startLiveMonitor(stream);
+  return {
+    resume: monitor.resume,
+    dispose: () => {
+      if (onEnded) track?.removeEventListener("ended", onEnded);
+      monitor.dispose();
+      stream.getTracks().forEach((t) => t.stop());
+    },
+  };
+}
 
 /** Starts monitoring `stream` (a capture of its own, never the recorder's track — see record.tsx)
  * into the headphones. The caller owns the stream and stops it after dispose(). */

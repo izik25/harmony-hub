@@ -21,6 +21,8 @@
     "karaoke:measure-scales": "tsx src/db/measure-karaoke-scales.ts"
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/core": "^9.2.1",
     "@hookform/resolvers": "^5.2.2",
     "@livekit/components-react": "^2.9.23",
     "@livekit/components-styles": "^1.2.0",
@@ -93,6 +95,7 @@
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.2.1",
     "@eslint/js": "^9.32.0",
     "@types/bcryptjs": "^2.4.6",
     "@types/node": "^22.16.5",

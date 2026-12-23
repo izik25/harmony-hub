@@ -90,7 +90,7 @@ import {
   rememberTake,
   type ListenRoute,
 } from "@/lib/latency-calibration";
-import { startLiveMonitor, type LiveMonitor } from "@/lib/live-monitor";
+import { openLiveMonitor, type LiveMonitor } from "@/lib/live-monitor";
 import { outputLatencySeconds } from "@/lib/vocal-chain";
 
 export const Route = createFileRoute("/record")({
@@ -276,25 +276,22 @@ function useMicCapture(active: boolean, monitor: boolean) {
   // takes) independently of whether the monitor was even audible. A second, unrelated capture
   // can't do that — whatever happens to it has no path back into the track being recorded.
   //
-  // The monitor itself — its low-latency context and backlog draining — lives in
-  // live-monitor.ts, shared with Studio's vocal-layer recorder.
+  // The monitor itself — its low-latency context and backlog draining, or the native one inside
+  // the Android app — lives in live-monitor.ts, shared with Studio's vocal-layer recorder.
   useEffect(() => {
     if (!monitor) return;
     let cancelled = false;
-    let monitorStream: MediaStream | undefined;
     let handle: LiveMonitor | undefined;
 
     (async () => {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: MONITOR_CONSTRAINTS });
-      if (cancelled) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      monitorStream = stream;
-      stream.getAudioTracks()[0]?.addEventListener("ended", () => {
+      const opened = await openLiveMonitor(MONITOR_CONSTRAINTS, () => {
         if (!cancelled) setRestartKey((k) => k + 1);
       });
-      handle = startLiveMonitor(stream);
+      if (cancelled) {
+        opened.dispose();
+        return;
+      }
+      handle = opened;
       monitorRef.current = handle;
       // The mic permission just granted above is what makes real device labels available. Not
       // awaited, so the hint never holds up the monitor itself.
@@ -309,7 +306,6 @@ function useMicCapture(active: boolean, monitor: boolean) {
       cancelled = true;
       if (monitorRef.current === handle) monitorRef.current = null;
       handle?.dispose();
-      monitorStream?.getTracks().forEach((t) => t.stop());
     };
   }, [monitor, restartKey]);
 
