@@ -1039,8 +1039,6 @@ function StudioPage() {
   const attachDeskVideo = useCallback((el: HTMLVideoElement | null) => {
     draftVideoRef.current = el;
     if (el) el.currentTime = positionRef.current;
-    // positionRef and draftVideoRef are refs: stable.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Stops the main preview before opening Fix a Section — two audio sources (this one plus its

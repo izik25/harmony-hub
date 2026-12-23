@@ -40,6 +40,7 @@ export function TakeEditor({
   onNudge,
   onResetTiming,
   onPreview,
+  defaultOpen = false,
 }: {
   edit: TakeEdit;
   duration: number;
@@ -53,9 +54,11 @@ export function TakeEditor({
   onResetTiming: () => void;
   /** Plays the take from a point (seconds). */
   onPreview: (from: number) => void;
+  /** Opened as Studio's active tool: no point making the user expand it again. */
+  defaultOpen?: boolean;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const start = Math.min(edit.trimStartMs / 1000, duration);
   const end = edit.trimEndMs > 0 ? Math.min(edit.trimEndMs / 1000, duration) : duration;
   const trimmed = start > 0 || end < duration;

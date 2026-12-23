@@ -542,13 +542,13 @@ function formatTime(s: number) {
   return `${String(Math.floor(v / 60)).padStart(2, "0")}:${String(Math.floor(v % 60)).padStart(2, "0")}`;
 }
 
-const KIND_STYLE: Record<LayerKind, { text: string; fill: string; chip: string }> = {
+export const KIND_STYLE: Record<LayerKind, { text: string; fill: string; chip: string }> = {
   double: { text: "text-brand-teal", fill: "bg-brand-teal", chip: "bg-brand-teal/15" },
   harmony: { text: "text-brand-indigo", fill: "bg-brand-indigo", chip: "bg-brand-indigo/25" },
   adlib: { text: "text-accent", fill: "bg-accent", chip: "bg-accent/15" },
 };
 
-const KIND_LABEL: Record<LayerKind, string> = {
+export const KIND_LABEL: Record<LayerKind, string> = {
   double: "layers.kindDouble",
   harmony: "layers.kindHarmony",
   adlib: "layers.kindAdlib",
