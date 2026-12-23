@@ -21,6 +21,9 @@ import {
   Play,
   Swords,
   ShieldCheck,
+  ChevronLeft,
+  Video,
+  Mic,
 } from "lucide-react";
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -61,11 +64,12 @@ import { smartUploadMedia } from "@/lib/blob-upload";
 import { logout } from "@/functions/auth";
 import { formatCount } from "@/lib/mock-data";
 import { shareContent } from "@/lib/share";
+import { DRAFT_TTL_DAYS, draftDaysLeft } from "@/lib/drafts";
 
 const tabs = ["videos", "songs", "covers", "drafts", "live", "competitions", "about"] as const;
 
 export function ProfileView({ handle }: { handle: string }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<(typeof tabs)[number]>("videos");
@@ -373,23 +377,85 @@ export function ProfileView({ handle }: { handle: string }) {
             {t("profile.noLiveSessions")}
           </div>
         ) : tab === "drafts" ? (
-          <div className="space-y-2 p-4">
-            {drafts?.length === 0 && (
+          // Every take not yet published waits here for DRAFT_TTL_DAYS and opens straight into
+          // Studio's editing view.
+          <div className="p-4">
+            {drafts?.length === 0 ? (
               <p className="text-center text-sm text-muted-foreground">{t("profile.noDrafts")}</p>
+            ) : (
+              drafts && (
+                <>
+                  <p className="section-label mb-2 px-1">
+                    {t("profile.draftsNote", { days: DRAFT_TTL_DAYS })}
+                  </p>
+                  <div className="list-group shadow-pop">
+                    {drafts.map((d) => {
+                      const daysLeft = draftDaysLeft(d.createdAt);
+                      const title =
+                        d.songTitle ||
+                        (d.title && d.title !== "Untitled recording"
+                          ? d.title
+                          : t("profile.untitledDraft"));
+                      return (
+                        <Link
+                          key={d.id}
+                          to="/studio"
+                          search={{ draftId: d.id, edit: 1 }}
+                          className="flex items-center gap-3 p-3 transition-colors hover:bg-muted/40"
+                        >
+                          <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-[var(--surface-sunken)]">
+                            {d.videoUrl ? (
+                              <video
+                                src={`${d.videoUrl}#t=0.5`}
+                                muted
+                                playsInline
+                                preload="metadata"
+                                aria-hidden
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <PostCoverBg
+                                hue={d.hue}
+                                seed={d.id}
+                                imageUrl={d.coverUrl || d.artistImageUrl || undefined}
+                              />
+                            )}
+                            <span className="absolute bottom-1 end-1 grid h-5 w-5 place-items-center rounded-full bg-black/60 text-white">
+                              {d.videoUrl ? (
+                                <Video className="h-3 w-3" />
+                              ) : (
+                                <Mic className="h-3 w-3" />
+                              )}
+                            </span>
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="bidi-auto line-clamp-1 text-sm font-semibold">{title}</p>
+                            <p className="mt-0.5 text-xs text-muted-foreground">
+                              {new Date(d.createdAt).toLocaleDateString(i18n.language, {
+                                day: "numeric",
+                                month: "short",
+                              })}
+                              {" · "}
+                              <span
+                                className={daysLeft <= 5 ? "font-semibold text-brand-gold" : ""}
+                              >
+                                {daysLeft <= 1
+                                  ? t("profile.draftLastDay")
+                                  : t("profile.draftDaysLeft", { n: daysLeft })}
+                              </span>
+                            </p>
+                          </div>
+                          <span className="flex shrink-0 items-center gap-0.5 text-xs font-semibold text-brand-coral">
+                            {t("profile.editInStudio")}
+                            <ChevronLeft className="h-4 w-4 ltr:-scale-x-100" />
+                          </span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                </>
+              )
             )}
-            {drafts?.map((d) => (
-              <Link
-                key={d.id}
-                to="/upload"
-                search={{ draftId: d.id }}
-                className="flex items-center justify-between rounded-2xl border border-border bg-card p-3 shadow-pop hover-lift"
-              >
-                <span className="line-clamp-1 text-sm font-semibold">{d.title}</span>
-                <span className="shrink-0 text-xs text-accent">
-                  {t("profile.finishPublishing")}
-                </span>
-              </Link>
-            ))}
           </div>
         ) : tab === "competitions" ? (
           <div className="space-y-2 p-4">
@@ -1086,7 +1152,6 @@ function SettingsSheet({
             <X className="h-4 w-4" /> {t("auth.logout")}
           </button>
         </div>
-
       </SheetContent>
     </Sheet>
   );

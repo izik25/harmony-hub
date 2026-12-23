@@ -55,7 +55,15 @@ export const routeViewTransition: ViewTransitionOptions = {
   types: ({ fromLocation, toLocation, pathChanged }) => {
     // Search-param and hash changes (typing in a search box, switching a tab kept in the URL) stay
     // in place: animating the whole page for them would feel like lag.
-    if (!fromLocation || !pathChanged) return false;
+    if (!fromLocation) return false;
+    if (!pathChanged) {
+      // Studio's editing view lives on the post-take screen's own path (?edit=1), but going in
+      // and out of it is a real screen change: into a detail screen and back out.
+      const into = (toLocation.search as { edit?: unknown }).edit === 1;
+      const outOf = (fromLocation.search as { edit?: unknown }).edit === 1;
+      if (trim(toLocation.pathname) === "/studio" && into !== outOf) return [into ? "push" : "pop"];
+      return false;
+    }
     return [routeTransitionType(trim(fromLocation.pathname), trim(toLocation.pathname))];
   },
 };

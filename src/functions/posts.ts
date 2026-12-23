@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db/client";
-import { posts, users, likes, follows, comments, karaokeTracks } from "@/db/schema";
+import { posts, users, likes, follows, comments, karaokeTracks, karaokeArtists } from "@/db/schema";
 import { requireUserId } from "./auth";
 import { insertNotification } from "./notifications";
 import { rankFeed, recordAuthorSignal, recordPostSignal } from "./recommendations";
@@ -11,6 +11,7 @@ import { isVocalStyle } from "@/lib/vocal-styles";
 import { normalizeTakeEdit } from "@/lib/take-edit";
 import { normalizeLyrics } from "@/lib/lyrics";
 import { del } from "@vercel/blob";
+import { draftCutoff } from "@/lib/drafts";
 
 export type FeedPostDTO = {
   id: string;
@@ -267,10 +268,63 @@ export const createDraft = createServerFn({ method: "POST" })
     return draft;
   });
 
+/**
+ * Deletes this user's drafts older than DRAFT_TTL_DAYS (lib/drafts.ts), and the recordings only
+ * they held. Run whenever the drafts are listed or one is opened, so an expired draft is never
+ * shown. A playback or beat the take was sung over is left alone — other takes use it too.
+ */
+async function purgeExpiredDrafts(userId: string) {
+  const expired = await db
+    .delete(posts)
+    .where(
+      and(eq(posts.userId, userId), eq(posts.status, "draft"), lt(posts.createdAt, draftCutoff())),
+    )
+    .returning({
+      audioUrl: posts.audioUrl,
+      rawVocalUrl: posts.rawVocalUrl,
+      videoUrl: posts.videoUrl,
+      cleanVocalUrl: posts.cleanVocalUrl,
+      vocalLayers: posts.vocalLayers,
+    });
+  if (expired.length === 0 || !process.env.BLOB_READ_WRITE_TOKEN) return;
+  const urls = [
+    ...new Set(
+      expired
+        .flatMap((d) => [
+          d.audioUrl,
+          d.rawVocalUrl,
+          d.videoUrl,
+          d.cleanVocalUrl,
+          ...(d.vocalLayers ?? []).map((l) => l.url),
+        ])
+        .filter((url) => url.startsWith("https://")),
+    ),
+  ];
+  if (urls.length === 0) return;
+  // Never a file some other post still plays.
+  const inUse = await db
+    .select({ a: posts.audioUrl, r: posts.rawVocalUrl, v: posts.videoUrl })
+    .from(posts)
+    .where(
+      or(
+        inArray(posts.audioUrl, urls),
+        inArray(posts.rawVocalUrl, urls),
+        inArray(posts.videoUrl, urls),
+      ),
+    );
+  const keep = new Set(inUse.flatMap((p) => [p.a, p.r, p.v]));
+  const removable = urls.filter((url) => !keep.has(url));
+  if (removable.length > 0) {
+    // Best effort: a file left behind only costs storage.
+    await del(removable).catch((err) => console.error("expired draft blob delete failed", err));
+  }
+}
+
 export const getDraft = createServerFn({ method: "GET" })
   .validator((input: unknown) => input as { id: string })
   .handler(async ({ data }) => {
     const userId = await requireUserId();
+    await purgeExpiredDrafts(userId);
     const [row] = await db
       .select({ draft: posts, trackScale: karaokeTracks.musicScale })
       .from(posts)
@@ -470,12 +524,29 @@ export const listMyPublishedPosts = createServerFn({ method: "GET" }).handler(as
     .orderBy(desc(posts.createdAt));
 });
 
+// The takes waiting in Drafts, newest first — each opens in Studio until it's published or its
+// DRAFT_TTL_DAYS run out.
 export const listMyDrafts = createServerFn({ method: "GET" }).handler(async () => {
   const userId = await requireUserId();
+  await purgeExpiredDrafts(userId);
   return db
-    .select()
+    .select({
+      id: posts.id,
+      title: posts.title,
+      songTitle: posts.songTitle,
+      coverUrl: posts.coverUrl,
+      videoUrl: posts.videoUrl,
+      hue: posts.hue,
+      createdAt: posts.createdAt,
+      // The singer's photo for a karaoke take, which has no cover of its own until published.
+      artistImageUrl: karaokeArtists.imageUrl,
+    })
     .from(posts)
-    .where(and(eq(posts.userId, userId), eq(posts.status, "draft")))
+    .leftJoin(karaokeTracks, eq(karaokeTracks.id, posts.karaokeTrackId))
+    .leftJoin(karaokeArtists, eq(karaokeArtists.name, karaokeTracks.artist))
+    .where(
+      and(eq(posts.userId, userId), eq(posts.status, "draft"), gte(posts.createdAt, draftCutoff())),
+    )
     .orderBy(desc(posts.createdAt));
 });
 

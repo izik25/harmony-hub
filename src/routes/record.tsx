@@ -573,6 +573,9 @@ const BRAND_COLOR_ROTATION = [
   "bg-brand-gold",
   "bg-brand-teal",
 ];
+/** A take shorter than this, left behind, is a false start — not kept as a draft. Seconds. */
+const MIN_DRAFT_SECONDS = 3;
+
 function RecordPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -759,6 +762,13 @@ function RecordPage() {
   // value it started under, and a stop that lands after the bump is dropped — otherwise a stale
   // segment could fold itself into the next song's take, still in flight from the abandoned one.
   const takeRef = useRef(0);
+  // Takes left behind mid-way that are being saved as drafts (keepUnfinishedTake): take → its
+  // audio committed so far. A checkpoint still in flight when the take was left lands here
+  // instead of in baseBlobRef, which by then belongs to the next take.
+  const keptTakesRef = useRef(new Map<number, Blob | null>());
+  // Recorders whose stop has already been handled — one not in here still has its whole take
+  // coming (MediaRecorder hands over every chunk at stop), so keepUnfinishedTake can claim it.
+  const deliveredRecordersRef = useRef(new WeakSet<MediaRecorder>());
   // The sticky "couldn't save — try again" toast, dismissed once a new take or another song
   // makes the failed take moot.
   const saveErrorToastRef = useRef<string | number | undefined>(undefined);
@@ -990,44 +1000,53 @@ function RecordPage() {
   // backing video, cleaning and rendering the take on the phone before Studio could even open —
   // on a phone that ran past its 30s limit (2026-12-05) and the take was saved unprocessed.
   // Until Studio publishes, the draft's audioUrl is the raw take.
+  //
+  // saveTakeDraft is the upload-and-store half, shared with an unfinished take left behind
+  // (keepUnfinishedTake), which waits in Drafts instead of being lost.
+  const saveTakeDraft = async (rawBlob: Blob) => {
+    // rawBlob is WAV whenever an audio-only take went through a rewind/cut checkpoint (see
+    // audio-splice.ts), a video file for a camera take, and plain WebM otherwise — name it to
+    // match what it actually is. A camera take's video track rides along; Studio and
+    // decodeAudioData read just its audio.
+    const rawExt = rawBlob.type.includes("wav")
+      ? "wav"
+      : rawBlob.type.includes("mp4")
+        ? "mp4"
+        : "webm";
+    const [raw, beatUrl] = await Promise.all([
+      smartUploadMedia(rawBlob, `recording-raw-${Date.now()}.${rawExt}`),
+      beat ? (beatUploadRef.current ?? uploadBeat(beat)) : undefined,
+    ]);
+    // Studio opens on this same take — hand it the bytes so it doesn't download them again.
+    rememberMedia(raw.url, rawBlob);
+    return createDraft({
+      data: {
+        audioUrl: raw.url,
+        rawVocalUrl: raw.url,
+        videoUrl: cameraEnabled ? raw.url : undefined,
+        backingTrackUrl: beat ? beatUrl : selectedTrack?.videoUrl,
+        backingStartOffsetSeconds: segmentStart,
+        recordLatencyMs: Math.round(recordLatencyRef.current * 1000),
+        // Studio plays the backing in the key it was sung over (dropped by mistake 2026-12-06,
+        // which left every key-changed take clashing with its backing in Studio).
+        backingPitchSemitones: pitchSemitones,
+        karaokeTrackId: beat ? undefined : selectedTrack?.id,
+        lyrics: beat && hasLyrics(lyrics) ? lyrics : undefined,
+        title: selectedTrack
+          ? [selectedTrack.artist, selectedTrack.title].filter(Boolean).join(" — ")
+          : undefined,
+      },
+    });
+  };
+  const saveTakeDraftRef = useRef(saveTakeDraft);
+  saveTakeDraftRef.current = saveTakeDraft;
+
   const finishMutation = useMutation({
     mutationFn: async (rawBlob: Blob) => {
       // Studio needs the whole backing track first thing; start pulling it now, alongside the
       // upload, instead of after Studio opens.
       if (selectedTrack?.videoUrl && !beat) prefetchMedia(selectedTrack.videoUrl);
-      // rawBlob is WAV whenever an audio-only take went through a rewind/cut checkpoint (see
-      // audio-splice.ts), a video file for a camera take, and plain WebM otherwise — name it to
-      // match what it actually is. A camera take's video track rides along; Studio and
-      // decodeAudioData read just its audio.
-      const rawExt = rawBlob.type.includes("wav")
-        ? "wav"
-        : rawBlob.type.includes("mp4")
-          ? "mp4"
-          : "webm";
-      const [raw, beatUrl] = await Promise.all([
-        smartUploadMedia(rawBlob, `recording-raw-${Date.now()}.${rawExt}`),
-        beat ? (beatUploadRef.current ?? uploadBeat(beat)) : undefined,
-      ]);
-      // Studio opens on this same take — hand it the bytes so it doesn't download them again.
-      rememberMedia(raw.url, rawBlob);
-      return createDraft({
-        data: {
-          audioUrl: raw.url,
-          rawVocalUrl: raw.url,
-          videoUrl: cameraEnabled ? raw.url : undefined,
-          backingTrackUrl: beat ? beatUrl : selectedTrack?.videoUrl,
-          backingStartOffsetSeconds: segmentStart,
-          recordLatencyMs: Math.round(recordLatencyRef.current * 1000),
-          // Studio plays the backing in the key it was sung over (dropped by mistake 2026-12-06,
-          // which left every key-changed take clashing with its backing in Studio).
-          backingPitchSemitones: pitchSemitones,
-          karaokeTrackId: beat ? undefined : selectedTrack?.id,
-          lyrics: beat && hasLyrics(lyrics) ? lyrics : undefined,
-          title: selectedTrack
-            ? [selectedTrack.artist, selectedTrack.title].filter(Boolean).join(" — ")
-            : undefined,
-        },
-      });
+      return saveTakeDraft(rawBlob);
     },
     onSuccess: (draft) => navigate({ to: "/studio", search: { draftId: draft.id } }),
     onError: (e: Error, rawBlob) => {
@@ -1098,6 +1117,7 @@ function RecordPage() {
         if (e.data.size > 0) chunks.push(e.data);
       };
       recorder.onstop = () => {
+        deliveredRecordersRef.current.add(recorder);
         const newBlob = new Blob(chunks, {
           type: recorder.mimeType || (usingCamera ? "video/webm" : "audio/webm"),
         });
@@ -1108,9 +1128,12 @@ function RecordPage() {
         // Queued behind any earlier commit still in flight (see commitChainRef), so
         // baseBlobRef is read only once every earlier segment has been folded into it.
         commitChainRef.current = commitChainRef.current.then(async () => {
-          // This take was discarded — drop its audio rather than leaking it into the next one.
-          if (takeRef.current !== take) return;
-          if (mode === "finish") {
+          // This take was discarded — drop its audio rather than leaking it into the next one. A
+          // take left behind to be kept as a draft (keepUnfinishedTake) folds into its own slot.
+          const kept = keptTakesRef.current;
+          const current = takeRef.current === take;
+          if (!current && !kept.has(take)) return;
+          if (mode === "finish" && current) {
             if (baseBlobRef.current) {
               try {
                 const { blob } = await splice.commitCheckpoint(baseBlobRef.current, newBlob);
@@ -1130,8 +1153,10 @@ function RecordPage() {
           // scrub never loses audio, even though the MediaRecorder instance itself is discarded.
           if (newBlob.size > 0) {
             try {
-              const { blob } = await splice.commitCheckpoint(baseBlobRef.current, newBlob);
+              const base = current ? baseBlobRef.current : (kept.get(take) ?? null);
+              const { blob } = await splice.commitCheckpoint(base, newBlob);
               if (takeRef.current === take) baseBlobRef.current = blob;
+              else if (kept.has(take)) kept.set(take, blob);
             } catch (err) {
               console.error(err); // keep the previous checkpoint rather than losing the take
             }
@@ -1422,12 +1447,75 @@ function RecordPage() {
     setCutConfirm(null);
   };
 
+  // A take left behind mid-way — back to the song list, or off the page altogether — is kept as a
+  // draft (30 days, see lib/drafts.ts) rather than thrown away: the live segment is claimed from
+  // its recorder, folded onto what was already committed, uploaded and stored in the background,
+  // and the take opens in Studio from Drafts. Call it before discardTake. A take under
+  // MIN_DRAFT_SECONDS is a false start, not something to come back to.
+  const keepUnfinishedTake = () => {
+    if (finishing || (phase !== "recording" && phase !== "paused") || seconds < MIN_DRAFT_SECONDS)
+      return;
+    const take = takeRef.current;
+    const kept = keptTakesRef.current;
+    kept.set(take, baseBlobRef.current);
+    // No longer the stage's take: a checkpoint still in flight lands in `kept` from here on.
+    takeRef.current += 1;
+    // Checkpoints already queued for this take; nothing joins the queue for it after this.
+    const pending = commitChainRef.current;
+    const splice = spliceRef.current;
+    const recorder = mediaRecorderRef.current;
+    let tail: Promise<Blob | null> = Promise.resolve(null);
+    if (recorder && !deliveredRecordersRef.current.has(recorder)) {
+      // Its own onstop would fold the segment into a take that's about to be discarded.
+      mediaRecorderRef.current = null;
+      deliveredRecordersRef.current.add(recorder);
+      tail = new Promise((resolve) => {
+        const chunks: BlobPart[] = [];
+        recorder.ondataavailable = (e) => {
+          if (e.data.size > 0) chunks.push(e.data);
+        };
+        recorder.onstop = () =>
+          resolve(chunks.length ? new Blob(chunks, { type: recorder.mimeType }) : null);
+      });
+      if (recorder.state !== "inactive") recorder.stop();
+    }
+    const save = saveTakeDraftRef.current;
+    void (async () => {
+      try {
+        const last = await tail;
+        await pending;
+        let blob = kept.get(take) ?? null;
+        if (last) blob = (await splice.commitCheckpoint(blob, last)).blob;
+        if (!blob) return;
+        const draft = await save(blob);
+        queryClient.invalidateQueries({ queryKey: ["myDrafts"] });
+        toast.success(t("record.takeKeptAsDraft"), {
+          action: {
+            label: t("record.openDraft"),
+            onClick: () => navigate({ to: "/studio", search: { draftId: draft.id, edit: 1 } }),
+          },
+        });
+      } catch (err) {
+        console.error("keeping an unfinished take failed", err);
+        toast.error(t("record.takeKeepFailed"));
+      } finally {
+        kept.delete(take);
+      }
+    })();
+  };
+  // Leaving the page mid-take keeps it too. The latest render's function, since the unmount
+  // cleanup only sees the first one.
+  const keepUnfinishedTakeRef = useRef(keepUnfinishedTake);
+  keepUnfinishedTakeRef.current = keepUnfinishedTake;
+  useEffect(() => () => keepUnfinishedTakeRef.current(), []);
+
   const keepAfterSegmentStart = (e: React.SyntheticEvent<HTMLVideoElement>) => {
     const v = e.currentTarget;
     if (v.currentTime < segmentStart - 0.25) v.currentTime = segmentStart;
   };
 
   const backToTrackPicker = () => {
+    keepUnfinishedTake();
     discardTake();
     dismissSaveError();
     setCountdown(null);

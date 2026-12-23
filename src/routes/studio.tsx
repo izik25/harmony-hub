@@ -1,4 +1,4 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import {
   Sliders,
@@ -13,6 +13,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  ChevronRight,
   Image as ImageIcon,
   X,
   Mic,
@@ -83,6 +84,7 @@ import { CoverImagePicker } from "@/components/CoverImagePicker";
 import { useVocalLayers, VocalLayersPanel, type LayerTransport } from "@/components/VocalLayers";
 import { VocalStylePicker } from "@/components/VocalStylePicker";
 import { TakeEditor } from "@/components/TakeEditor";
+import { StudioDoor } from "@/components/StudioDoor";
 import { LyricsCard, LyricsEditor, useDraftLyrics } from "@/components/LyricsPad";
 import { hasLyrics } from "@/lib/lyrics";
 import {
@@ -96,6 +98,9 @@ import {
 
 interface StudioSearch {
   draftId?: string;
+  /** 1 = Studio, the editing view (Fix a Section, layers, trim & timing, the manual mix);
+   * otherwise the clean screen: mastering, style and publish. Drafts open straight into it. */
+  edit?: 1;
 }
 
 // Flat brand colors rotated across the decorative waveform bars — same idiom as the equalizer
@@ -168,6 +173,7 @@ function formatTime(s: number) {
 export const Route = createFileRoute("/studio")({
   validateSearch: (search: Record<string, unknown>): StudioSearch => ({
     draftId: typeof search.draftId === "string" ? search.draftId : undefined,
+    edit: search.edit === 1 || search.edit === "1" ? 1 : undefined,
   }),
   component: StudioPage,
 });
@@ -255,6 +261,7 @@ function momentaryOf(buffer: AudioBuffer) {
 function StudioPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const router = useRouter();
   const queryClient = useQueryClient();
   const search = Route.useSearch();
   const draftId = search.draftId;
@@ -927,6 +934,41 @@ function StudioPage() {
   // A layer being recorded or prepared owns playback (and the mic) until it's done.
   const layerBusy = vocalLayers.phase !== "idle" && vocalLayers.phase !== "review";
 
+  // Studio — the editing view — is this same screen with the hands-on tools in place of
+  // mastering and publish: one take, one player and one audio chain, so nothing reloads going in
+  // or out. It's its own history entry, so the phone's back gesture leaves it.
+  const editing = !!draftId && search.edit === 1;
+  const enteredStudioHereRef = useRef(false);
+  const openStudio = () => {
+    if (!draftId) return;
+    enteredStudioHereRef.current = true;
+    navigate({ to: "/studio", search: { draftId, edit: 1 } });
+  };
+  const closeStudio = () => {
+    if (!draftId) return;
+    if (enteredStudioHereRef.current) {
+      enteredStudioHereRef.current = false;
+      router.history.back();
+    } else {
+      // Came straight in from Drafts: the clean screen takes Studio's place in history.
+      navigate({ to: "/studio", search: { draftId }, replace: true });
+    }
+  };
+  const editingRef = useRef(editing);
+  useEffect(() => {
+    if (editingRef.current === editing) return;
+    editingRef.current = editing;
+    window.scrollTo({ top: 0 });
+    if (editing) return;
+    // Left by the back gesture mid-edit: a fix being set up or a layer being sung is dropped, as
+    // a back out of it would. A layer already recorded keeps waiting (the Studio card says so).
+    enteredStudioHereRef.current = false;
+    setFixSectionOpen(false);
+    if (vocalLayers.phase === "arming" || vocalLayers.phase === "recording")
+      vocalLayers.cancelRecording();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing]);
+
   // Stops the main preview before opening Fix a Section — two audio sources (this one plus its
   // own internal <audio> for the raw vocal) shouldn't ever play at once — and hands it the
   // scrubber's current position so the fix's start marker is already sitting where you were
@@ -1570,7 +1612,31 @@ function StudioPage() {
     <AppShell>
       <TopBar />
       <div className="px-4 pb-8 pt-6">
-        <h1 className="page-title">{t("studio.title")}</h1>
+        {editing ? (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={closeStudio}
+              disabled={layerBusy || fixSectionOpen}
+              aria-label={t("proStudio.back")}
+              className="press-scale -ms-2 grid h-11 w-11 shrink-0 place-items-center rounded-full transition-colors hover:bg-muted disabled:opacity-40"
+            >
+              <ChevronRight className="h-5 w-5 ltr:rotate-180" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="page-title">{t("proStudio.title")}</h1>
+              {draft && (
+                <p className="bidi-auto line-clamp-1 text-sm text-muted-foreground">
+                  {draft.songTitle ||
+                    (draft.title && draft.title !== "Untitled recording"
+                      ? draft.title
+                      : t("profile.untitledDraft"))}
+                </p>
+              )}
+            </div>
+          </div>
+        ) : (
+          <h1 className="page-title">{t("studio.title")}</h1>
+        )}
 
         {!draftId ? (
           <EmptyState
@@ -1724,388 +1790,440 @@ function StudioPage() {
 
             {/* Right under the scrubber, not buried below the mix/master sections — scrub to the
                 spot that needs fixing, open this, and the start marker is already sitting there. */}
-            {draft?.rawVocalUrl && !fixSectionOpen && vocalLayers.phase === "idle" && (
-              <div className="mt-3">
-                <FixSectionToggle onClick={openFixSection} />
-              </div>
-            )}
-
-            {fixSectionOpen && draft?.rawVocalUrl && (
-              <FixSectionEditor
-                draftId={draftId!}
-                rawVocalUrl={draft.rawVocalUrl}
-                backingTrackUrl={draft.backingTrackUrl}
-                backingStartOffsetSeconds={draft.backingStartOffsetSeconds}
-                recordLatencySeconds={draft.recordLatencyMs / 1000}
-                backingPitchSemitones={draft.backingPitchSemitones}
-                backingIsVideo={!!draft.karaokeTrackId}
-                vocalOffsetSeconds={edit.vocalOffsetMs / 1000}
-                videoUrl={draft.videoUrl || undefined}
-                vocalGain={mix.vocalVolume / 100}
-                backingGain={mix.playbackVolume / 100}
-                initialStartFraction={duration > 0 ? currentTime / duration : 0}
-                lyrics={prompterLyrics}
-                onLyricsChange={updateLyrics}
-                onClose={() => setFixSectionOpen(false)}
-                onSaved={(urls) => {
-                  queryClient.setQueryData<DraftDTO>(["draft", draftId], (old) =>
-                    old ? { ...old, ...urls } : old,
-                  );
-                  setFixSectionOpen(false);
-                }}
-              />
-            )}
-
-            <VocalLayersPanel
-              state={vocalLayers}
-              duration={duration}
-              currentTime={currentTime}
-              ready={ready}
-              playing={playing}
-              disabled={fixSectionOpen}
-              karaoke={
-                draft?.karaokeTrackId && draft.backingTrackUrl
-                  ? {
-                      url: draft.backingTrackUrl,
-                      offsetSeconds: draft.backingStartOffsetSeconds - draft.recordLatencyMs / 1000,
-                    }
-                  : null
-              }
-              lyrics={prompterLyrics}
-              onLyricsChange={updateLyrics}
-            />
-
-            {ownSong && (
+            {editing && (
               <>
-                <LyricsCard lyrics={lyrics} onEdit={() => setLyricsEditorOpen(true)} />
-                <LyricsEditor
-                  open={lyricsEditorOpen}
-                  onOpenChange={setLyricsEditorOpen}
-                  text={lyrics.text}
-                  onSave={(text) => updateLyrics({ text })}
+                {draft?.rawVocalUrl && !fixSectionOpen && vocalLayers.phase === "idle" && (
+                  <div className="mt-3">
+                    <FixSectionToggle onClick={openFixSection} />
+                  </div>
+                )}
+
+                {fixSectionOpen && draft?.rawVocalUrl && (
+                  <FixSectionEditor
+                    draftId={draftId!}
+                    rawVocalUrl={draft.rawVocalUrl}
+                    backingTrackUrl={draft.backingTrackUrl}
+                    backingStartOffsetSeconds={draft.backingStartOffsetSeconds}
+                    recordLatencySeconds={draft.recordLatencyMs / 1000}
+                    backingPitchSemitones={draft.backingPitchSemitones}
+                    backingIsVideo={!!draft.karaokeTrackId}
+                    vocalOffsetSeconds={edit.vocalOffsetMs / 1000}
+                    videoUrl={draft.videoUrl || undefined}
+                    vocalGain={mix.vocalVolume / 100}
+                    backingGain={mix.playbackVolume / 100}
+                    initialStartFraction={duration > 0 ? currentTime / duration : 0}
+                    lyrics={prompterLyrics}
+                    onLyricsChange={updateLyrics}
+                    onClose={() => setFixSectionOpen(false)}
+                    onSaved={(urls) => {
+                      queryClient.setQueryData<DraftDTO>(["draft", draftId], (old) =>
+                        old ? { ...old, ...urls } : old,
+                      );
+                      setFixSectionOpen(false);
+                    }}
+                  />
+                )}
+
+                <VocalLayersPanel
+                  state={vocalLayers}
+                  duration={duration}
+                  currentTime={currentTime}
+                  ready={ready}
+                  playing={playing}
+                  disabled={fixSectionOpen}
+                  karaoke={
+                    draft?.karaokeTrackId && draft.backingTrackUrl
+                      ? {
+                          url: draft.backingTrackUrl,
+                          offsetSeconds:
+                            draft.backingStartOffsetSeconds - draft.recordLatencyMs / 1000,
+                        }
+                      : null
+                  }
+                  lyrics={prompterLyrics}
+                  onLyricsChange={updateLyrics}
                 />
               </>
             )}
 
-            {/* One action for a finished track: Replicate cleans the take, then our own analysis
+            {!editing && (
+              <>
+                {/* One action for a finished track: Replicate cleans the take, then our own analysis
                 masters it (reverb, balance, loudness…) — see runAiMaster. Manual Mastering below
                 is where anything it decided can be overridden by hand. */}
-            <section className="mt-5 rounded-[22px] border border-border bg-card p-4 shadow-pop">
-              <h2 className="flex items-center gap-2 text-base">
-                <span className="grid h-8 w-8 place-items-center rounded-lg bg-brand-gold/15 text-brand-gold">
-                  <Sparkles className="h-4 w-4" />
-                </span>
-                {t("studio.cleanupTitle")}
-              </h2>
-              {/* The full explanation is long; three lines say enough until someone asks for more. */}
-              <p
-                className={`mt-2 text-sm leading-relaxed text-muted-foreground ${cleanupDescOpen ? "" : "line-clamp-3"}`}
-              >
-                {t("studio.cleanupDesc")}
-              </p>
-              {!cleanupDescOpen && (
-                <button
-                  onClick={() => setCleanupDescOpen(true)}
-                  className="mt-1 text-xs font-semibold text-brand-gold hover:underline"
-                >
-                  {t("nav.more")}
-                </button>
-              )}
-              {aiMasterBusy ? (
-                <ol className="mt-3 space-y-2 rounded-2xl border border-border bg-card/60 p-3">
-                  {steps.map((step) => (
-                    <li key={step.label}>
-                      <div className="flex items-center gap-2 text-sm">
-                        {step.state === "done" ? (
-                          <Check className="h-4 w-4 shrink-0 text-accent" />
-                        ) : step.state === "active" ? (
-                          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" />
-                        ) : (
-                          <span className="h-4 w-4 shrink-0 rounded-full border border-border" />
-                        )}
-                        <span className={step.state === "pending" ? "text-muted-foreground" : ""}>
-                          {step.label}
-                        </span>
-                        {step.progress != null && (
-                          <span className="ms-auto font-mono text-xs text-accent">
-                            {Math.round(step.progress * 100)}%
-                          </span>
-                        )}
-                      </div>
-                      {step.detail && (
-                        <p className="ms-6 mt-0.5 text-xs text-muted-foreground">{step.detail}</p>
-                      )}
-                    </li>
-                  ))}
-                </ol>
-              ) : (
-                masterReport.length > 0 && (
-                  <div className="mt-3 rounded-2xl border border-border bg-card/60 p-3">
-                    <p className="text-xs font-semibold text-accent">{t("studio.reportTitle")}</p>
-                    <ul className="mt-2 space-y-1.5 text-xs text-muted-foreground">
-                      {masterReport.map((line) => (
-                        <li key={line} className="flex gap-2">
-                          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
-                          <span>
-                            <NumbersLtr text={line} />
-                          </span>
+                <section className="mt-5 rounded-[22px] border border-border bg-card p-4 shadow-pop">
+                  <h2 className="flex items-center gap-2 text-base">
+                    <span className="grid h-8 w-8 place-items-center rounded-lg bg-brand-gold/15 text-brand-gold">
+                      <Sparkles className="h-4 w-4" />
+                    </span>
+                    {t("studio.cleanupTitle")}
+                  </h2>
+                  {/* The full explanation is long; three lines say enough until someone asks for more. */}
+                  <p
+                    className={`mt-2 text-sm leading-relaxed text-muted-foreground ${cleanupDescOpen ? "" : "line-clamp-3"}`}
+                  >
+                    {t("studio.cleanupDesc")}
+                  </p>
+                  {!cleanupDescOpen && (
+                    <button
+                      onClick={() => setCleanupDescOpen(true)}
+                      className="mt-1 text-xs font-semibold text-brand-gold hover:underline"
+                    >
+                      {t("nav.more")}
+                    </button>
+                  )}
+                  {aiMasterBusy ? (
+                    <ol className="mt-3 space-y-2 rounded-2xl border border-border bg-card/60 p-3">
+                      {steps.map((step) => (
+                        <li key={step.label}>
+                          <div className="flex items-center gap-2 text-sm">
+                            {step.state === "done" ? (
+                              <Check className="h-4 w-4 shrink-0 text-accent" />
+                            ) : step.state === "active" ? (
+                              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" />
+                            ) : (
+                              <span className="h-4 w-4 shrink-0 rounded-full border border-border" />
+                            )}
+                            <span
+                              className={step.state === "pending" ? "text-muted-foreground" : ""}
+                            >
+                              {step.label}
+                            </span>
+                            {step.progress != null && (
+                              <span className="ms-auto font-mono text-xs text-accent">
+                                {Math.round(step.progress * 100)}%
+                              </span>
+                            )}
+                          </div>
+                          {step.detail && (
+                            <p className="ms-6 mt-0.5 text-xs text-muted-foreground">
+                              {step.detail}
+                            </p>
+                          )}
                         </li>
                       ))}
-                    </ul>
-                  </div>
-                )
-              )}
-              {aiMasterBusy ? null : cleanVocalUrl ? (
-                <>
-                  {useCleanVocal && (
-                    <p className="mt-3 text-xs font-semibold text-accent">
-                      {t("studio.cleanupReady")}
-                    </p>
-                  )}
-                  {replicateProof && (
-                    <p className="mt-1 font-mono text-[11px] text-muted-foreground">
-                      {t("studio.replicateDone", {
-                        seconds:
-                          replicateProof.predictSeconds != null
-                            ? Math.round(replicateProof.predictSeconds)
-                            : "?",
-                        id: replicateProof.predictionId,
-                      })}
-                    </p>
-                  )}
-                  {/* Before/after, not just "on": the only honest way to judge the result on a
-                      given take is to flip between the two at the same spot. */}
-                  <div className="mt-3 grid grid-cols-2 gap-1 rounded-full bg-muted p-1 text-xs font-semibold">
-                    {[
-                      { on: true, label: t("studio.cleanupUseClean") },
-                      { on: false, label: t("studio.cleanupUseOriginal") },
-                    ].map((opt) => (
-                      <button
-                        key={String(opt.on)}
-                        onClick={() => (opt.on ? runAiMaster() : setUseCleanVocal(false))}
-                        disabled={!ready}
-                        className={`rounded-full px-3 py-2 transition-colors disabled:opacity-50 ${
-                          useCleanVocal === opt.on
-                            ? "bg-brand-coral text-white shadow-pop-coral"
-                            : "text-muted-foreground"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <>
-                  {cleanupError ? (
-                    <p className="mt-2 text-xs text-danger">{cleanupError}</p>
+                    </ol>
                   ) : (
-                    cleanupState === "failed" && (
-                      <p className="mt-2 text-xs text-danger">{t("studio.cleanupFailed")}</p>
+                    masterReport.length > 0 && (
+                      <div className="mt-3 rounded-2xl border border-border bg-card/60 p-3">
+                        <p className="text-xs font-semibold text-accent">
+                          {t("studio.reportTitle")}
+                        </p>
+                        <ul className="mt-2 space-y-1.5 text-xs text-muted-foreground">
+                          {masterReport.map((line) => (
+                            <li key={line} className="flex gap-2">
+                              <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                              <span>
+                                <NumbersLtr text={line} />
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     )
                   )}
-                  <motion.button
-                    onClick={runAiMaster}
-                    disabled={!ready}
-                    whileTap={ready ? { scale: 0.97 } : undefined}
-                    transition={{ type: "spring", stiffness: 450, damping: 28 }}
-                    className="mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-[color-mix(in_oklab,var(--brand-gold)_45%,transparent)] bg-brand-gold/12 text-sm font-bold text-brand-gold transition-colors hover:bg-brand-gold/20 disabled:opacity-50"
+                  {aiMasterBusy ? null : cleanVocalUrl ? (
+                    <>
+                      {useCleanVocal && (
+                        <p className="mt-3 text-xs font-semibold text-accent">
+                          {t("studio.cleanupReady")}
+                        </p>
+                      )}
+                      {replicateProof && (
+                        <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+                          {t("studio.replicateDone", {
+                            seconds:
+                              replicateProof.predictSeconds != null
+                                ? Math.round(replicateProof.predictSeconds)
+                                : "?",
+                            id: replicateProof.predictionId,
+                          })}
+                        </p>
+                      )}
+                      {/* Before/after, not just "on": the only honest way to judge the result on a
+                      given take is to flip between the two at the same spot. */}
+                      <div className="mt-3 grid grid-cols-2 gap-1 rounded-full bg-muted p-1 text-xs font-semibold">
+                        {[
+                          { on: true, label: t("studio.cleanupUseClean") },
+                          { on: false, label: t("studio.cleanupUseOriginal") },
+                        ].map((opt) => (
+                          <button
+                            key={String(opt.on)}
+                            onClick={() => (opt.on ? runAiMaster() : setUseCleanVocal(false))}
+                            disabled={!ready}
+                            className={`rounded-full px-3 py-2 transition-colors disabled:opacity-50 ${
+                              useCleanVocal === opt.on
+                                ? "bg-brand-coral text-white shadow-pop-coral"
+                                : "text-muted-foreground"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      {cleanupError ? (
+                        <p className="mt-2 text-xs text-danger">{cleanupError}</p>
+                      ) : (
+                        cleanupState === "failed" && (
+                          <p className="mt-2 text-xs text-danger">{t("studio.cleanupFailed")}</p>
+                        )
+                      )}
+                      <motion.button
+                        onClick={runAiMaster}
+                        disabled={!ready}
+                        whileTap={ready ? { scale: 0.97 } : undefined}
+                        transition={{ type: "spring", stiffness: 450, damping: 28 }}
+                        className="mt-4 flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-[color-mix(in_oklab,var(--brand-gold)_45%,transparent)] bg-brand-gold/12 text-sm font-bold text-brand-gold transition-colors hover:bg-brand-gold/20 disabled:opacity-50"
+                      >
+                        <Sparkles className="h-4 w-4" /> {t("studio.cleanupStart")}
+                      </motion.button>
+                    </>
+                  )}
+                </section>
+
+                <VocalStylePicker
+                  value={vocalStyle}
+                  onChange={restyle}
+                  disabled={!ready || aiMasterBusy || vocalLayers.phase !== "idle"}
+                  busy={styleBusy}
+                  pending={!mastered}
+                />
+
+                <StudioDoor
+                  canFixSection={!!draft?.rawVocalUrl}
+                  layerCount={vocalLayers.layers.length}
+                  layerWaiting={vocalLayers.phase === "review"}
+                  edited={edit.vocalOffsetMs !== 0 || edit.trimStartMs > 0 || edit.trimEndMs > 0}
+                  disabled={!draft}
+                  onOpen={openStudio}
+                />
+              </>
+            )}
+
+            {editing && (
+              <>
+                <TakeEditor
+                  edit={edit}
+                  duration={duration}
+                  peaks={wavePeaks}
+                  disabled={!ready || vocalLayers.phase !== "idle"}
+                  hasBacking={stems && !!sources?.backingUrl}
+                  onTrimChange={setTrim}
+                  onNudge={(delta) => setVocalOffset(edit.vocalOffsetMs + delta)}
+                  onResetTiming={() => setVocalOffset(0)}
+                  onPreview={(from) => void previewFrom(from)}
+                />
+
+                <section className="mt-3 rounded-[22px] border border-border bg-card px-4 shadow-pop">
+                  <button
+                    onClick={() => setManualOpen((v) => !v)}
+                    aria-expanded={manualOpen}
+                    className="flex min-h-14 w-full items-center justify-between text-base font-semibold"
                   >
-                    <Sparkles className="h-4 w-4" /> {t("studio.cleanupStart")}
-                  </motion.button>
-                </>
-              )}
-            </section>
-
-            <VocalStylePicker
-              value={vocalStyle}
-              onChange={restyle}
-              disabled={!ready || aiMasterBusy || vocalLayers.phase !== "idle"}
-              busy={styleBusy}
-              pending={!mastered}
-            />
-
-            <TakeEditor
-              edit={edit}
-              duration={duration}
-              peaks={wavePeaks}
-              disabled={!ready || vocalLayers.phase !== "idle"}
-              hasBacking={stems && !!sources?.backingUrl}
-              onTrimChange={setTrim}
-              onNudge={(delta) => setVocalOffset(edit.vocalOffsetMs + delta)}
-              onResetTiming={() => setVocalOffset(0)}
-              onPreview={(from) => void previewFrom(from)}
-            />
-
-            <section className="mt-3 rounded-[22px] border border-border bg-card px-4 shadow-pop">
-              <button
-                onClick={() => setManualOpen((v) => !v)}
-                aria-expanded={manualOpen}
-                className="flex min-h-14 w-full items-center justify-between text-base font-semibold"
-              >
-                <span className="flex items-center gap-2">
-                  <span className="grid h-8 w-8 place-items-center rounded-lg bg-muted text-foreground">
-                    <Sliders className="h-4 w-4" />
-                  </span>
-                  {t("record.manualEdit")}
-                </span>
-                {manualOpen ? (
-                  <ChevronUp className="h-4 w-4 text-muted-foreground" />
-                ) : (
-                  <ChevronDown className="h-4 w-4 text-muted-foreground" />
-                )}
-              </button>
-              {manualOpen && (
-                <div className="border-t border-border pb-2 pt-3">
-                  {/* Live levels on the separate stems — what you hear is what publish renders.
+                    <span className="flex items-center gap-2">
+                      <span className="grid h-8 w-8 place-items-center rounded-lg bg-muted text-foreground">
+                        <Sliders className="h-4 w-4" />
+                      </span>
+                      {t("record.manualEdit")}
+                    </span>
+                    {manualOpen ? (
+                      <ChevronUp className="h-4 w-4 text-muted-foreground" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 text-muted-foreground" />
+                    )}
+                  </button>
+                  {manualOpen && (
+                    <div className="border-t border-border pb-2 pt-3">
+                      {/* Live levels on the separate stems — what you hear is what publish renders.
                       On an already-mixed file there's nothing separate to balance. */}
-                  {stems && (
-                    <Slider
-                      label={t("record.vocalVolume")}
-                      v={mix.vocalVolume}
-                      onChange={setMixValue("vocalVolume")}
-                      min={50}
-                      max={200}
-                    />
+                      {stems && (
+                        <Slider
+                          label={t("record.vocalVolume")}
+                          v={mix.vocalVolume}
+                          onChange={setMixValue("vocalVolume")}
+                          min={50}
+                          max={200}
+                        />
+                      )}
+                      {stems && sources?.backingUrl && (
+                        <Slider
+                          label={t("record.playbackVolume")}
+                          v={mix.playbackVolume}
+                          onChange={setMixValue("playbackVolume")}
+                          min={0}
+                          max={150}
+                        />
+                      )}
+                      <Slider
+                        label={t("record.autotune")}
+                        v={autotune}
+                        onChange={handleAutotuneChange}
+                      />
+                      <Slider
+                        label={t("record.noise")}
+                        v={mix.lowCut + 50}
+                        onChange={(hz) => setMixValue("lowCut")(hz - 50)}
+                        min={50}
+                        max={150}
+                        suffix=" Hz"
+                      />
+                      <Slider
+                        label={t("record.mudCut")}
+                        v={mix.mudCutDb}
+                        onChange={setMixValue("mudCutDb")}
+                        max={6}
+                        step={0.5}
+                        suffix=" dB"
+                      />
+                      <Slider
+                        label={t("record.deEsser")}
+                        v={mix.deEss}
+                        onChange={setMixValue("deEss")}
+                      />
+                      <Slider
+                        label={t("record.compression")}
+                        v={mix.compression}
+                        onChange={setMixValue("compression")}
+                      />
+                      <Slider
+                        label={t("record.leveler")}
+                        v={mix.leveler}
+                        onChange={setMixValue("leveler")}
+                      />
+                      <Slider
+                        label={t("record.presence")}
+                        v={mix.presenceDb}
+                        onChange={setMixValue("presenceDb")}
+                        min={-6}
+                        max={6}
+                        step={0.5}
+                        suffix=" dB"
+                      />
+                      <Slider
+                        label={t("record.eq")}
+                        v={mix.airDb}
+                        onChange={setMixValue("airDb")}
+                        min={-6}
+                        max={6}
+                        step={0.5}
+                        suffix=" dB"
+                      />
+                      <Slider
+                        label={t("record.warmth")}
+                        v={mix.warmth}
+                        onChange={setMixValue("warmth")}
+                      />
+                      <Slider
+                        label={t("record.reverb")}
+                        v={mix.reverb}
+                        onChange={setMixValue("reverb")}
+                      />
+                      <Slider
+                        label={t("record.reverbSize")}
+                        v={mix.reverbSize}
+                        onChange={setMixValue("reverbSize")}
+                      />
+                      <Slider
+                        label={t("record.delay")}
+                        v={mix.delay}
+                        onChange={setMixValue("delay")}
+                      />
+                      <Slider
+                        label={t("record.throws")}
+                        v={mix.throws}
+                        onChange={setMixValue("throws")}
+                      />
+                      <Slider
+                        label={t("record.width")}
+                        v={mix.width}
+                        onChange={setMixValue("width")}
+                      />
+                      <Slider
+                        label={t("record.speed")}
+                        v={mix.speed}
+                        onChange={setMixValue("speed")}
+                        min={50}
+                        max={150}
+                        suffix="%"
+                      />
+                    </div>
                   )}
-                  {stems && sources?.backingUrl && (
-                    <Slider
-                      label={t("record.playbackVolume")}
-                      v={mix.playbackVolume}
-                      onChange={setMixValue("playbackVolume")}
-                      min={0}
-                      max={150}
-                    />
-                  )}
-                  <Slider
-                    label={t("record.autotune")}
-                    v={autotune}
-                    onChange={handleAutotuneChange}
-                  />
-                  <Slider
-                    label={t("record.noise")}
-                    v={mix.lowCut + 50}
-                    onChange={(hz) => setMixValue("lowCut")(hz - 50)}
-                    min={50}
-                    max={150}
-                    suffix=" Hz"
-                  />
-                  <Slider
-                    label={t("record.mudCut")}
-                    v={mix.mudCutDb}
-                    onChange={setMixValue("mudCutDb")}
-                    max={6}
-                    step={0.5}
-                    suffix=" dB"
-                  />
-                  <Slider
-                    label={t("record.deEsser")}
-                    v={mix.deEss}
-                    onChange={setMixValue("deEss")}
-                  />
-                  <Slider
-                    label={t("record.compression")}
-                    v={mix.compression}
-                    onChange={setMixValue("compression")}
-                  />
-                  <Slider
-                    label={t("record.leveler")}
-                    v={mix.leveler}
-                    onChange={setMixValue("leveler")}
-                  />
-                  <Slider
-                    label={t("record.presence")}
-                    v={mix.presenceDb}
-                    onChange={setMixValue("presenceDb")}
-                    min={-6}
-                    max={6}
-                    step={0.5}
-                    suffix=" dB"
-                  />
-                  <Slider
-                    label={t("record.eq")}
-                    v={mix.airDb}
-                    onChange={setMixValue("airDb")}
-                    min={-6}
-                    max={6}
-                    step={0.5}
-                    suffix=" dB"
-                  />
-                  <Slider
-                    label={t("record.warmth")}
-                    v={mix.warmth}
-                    onChange={setMixValue("warmth")}
-                  />
-                  <Slider
-                    label={t("record.reverb")}
-                    v={mix.reverb}
-                    onChange={setMixValue("reverb")}
-                  />
-                  <Slider
-                    label={t("record.reverbSize")}
-                    v={mix.reverbSize}
-                    onChange={setMixValue("reverbSize")}
-                  />
-                  <Slider label={t("record.delay")} v={mix.delay} onChange={setMixValue("delay")} />
-                  <Slider
-                    label={t("record.throws")}
-                    v={mix.throws}
-                    onChange={setMixValue("throws")}
-                  />
-                  <Slider label={t("record.width")} v={mix.width} onChange={setMixValue("width")} />
-                  <Slider
-                    label={t("record.speed")}
-                    v={mix.speed}
-                    onChange={setMixValue("speed")}
-                    min={50}
-                    max={150}
-                    suffix="%"
-                  />
-                </div>
-              )}
-            </section>
+                </section>
 
-            {/* The screen's one coral action. Competition entry is the quieter alternative. */}
-            <div className="mt-6 flex gap-2">
-              <motion.button
-                onClick={() => publishMutation.mutate(false)}
-                disabled={!canPublish}
-                whileTap={canPublish ? { scale: 0.97 } : undefined}
-                transition={{ type: "spring", stiffness: 450, damping: 28 }}
-                className="flex h-14 flex-[1.6] items-center justify-center gap-2 rounded-xl bg-brand-coral text-base font-bold text-white shadow-pop-coral transition-[filter] hover:brightness-110 disabled:opacity-50"
-              >
-                {publishMutation.isPending ? (
-                  <Loader2 className="h-5 w-5 animate-spin" />
-                ) : (
-                  <Send className="h-5 w-5 rtl:-scale-x-100" />
+                {ownSong && (
+                  <>
+                    <LyricsCard lyrics={lyrics} onEdit={() => setLyricsEditorOpen(true)} />
+                    <LyricsEditor
+                      open={lyricsEditorOpen}
+                      onOpenChange={setLyricsEditorOpen}
+                      text={lyrics.text}
+                      onSave={(text) => updateLyrics({ text })}
+                    />
+                  </>
                 )}
-                {t("common.continueToPublish")}
-              </motion.button>
-              <button
-                onClick={() => publishMutation.mutate(true)}
-                disabled={!canPublish}
-                className="press-scale flex h-14 flex-1 items-center justify-center gap-2 rounded-xl border border-[var(--hairline-strong)] px-3 text-sm font-semibold transition-colors hover:bg-card disabled:opacity-50"
-              >
-                <Trophy className="h-4 w-4 shrink-0 text-brand-gold" />
-                <span className="truncate">{t("record.sendComp")}</span>
-              </button>
-            </div>
-            <button
-              onClick={() => setDownloadOpen(true)}
-              disabled={!canPublish}
-              className="press-scale mt-2 flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-[var(--hairline-strong)] px-3 text-sm font-semibold transition-colors hover:bg-card disabled:opacity-50"
-            >
-              <Download className="h-4 w-4 shrink-0" />
-              <span>{t("download.button")}</span>
-              <span dir="ltr" className="text-xs font-normal text-muted-foreground">
-                {t("download.formats")}
-              </span>
-            </button>
-            <DownloadDialog
-              open={downloadOpen}
-              onOpenChange={setDownloadOpen}
-              source={downloadSource}
-            />
+
+                {/* Studio's one way out: back to mastering and publish, with every edit kept. */}
+                <motion.button
+                  onClick={closeStudio}
+                  disabled={layerBusy || fixSectionOpen}
+                  whileTap={layerBusy || fixSectionOpen ? undefined : { scale: 0.97 }}
+                  transition={{ type: "spring", stiffness: 450, damping: 28 }}
+                  className="mt-6 flex h-14 w-full items-center justify-center gap-2 rounded-xl bg-brand-coral text-base font-bold text-white shadow-pop-coral transition-[filter] hover:brightness-110 disabled:opacity-50"
+                >
+                  <Check className="h-5 w-5" />
+                  {t("proStudio.done")}
+                </motion.button>
+              </>
+            )}
+
+            {!editing && (
+              <>
+                {/* The screen's one coral action. Competition entry is the quieter alternative. */}
+                <div className="mt-6 flex gap-2">
+                  <motion.button
+                    onClick={() => publishMutation.mutate(false)}
+                    disabled={!canPublish}
+                    whileTap={canPublish ? { scale: 0.97 } : undefined}
+                    transition={{ type: "spring", stiffness: 450, damping: 28 }}
+                    className="flex h-14 flex-[1.6] items-center justify-center gap-2 rounded-xl bg-brand-coral text-base font-bold text-white shadow-pop-coral transition-[filter] hover:brightness-110 disabled:opacity-50"
+                  >
+                    {publishMutation.isPending ? (
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    ) : (
+                      <Send className="h-5 w-5 rtl:-scale-x-100" />
+                    )}
+                    {t("common.continueToPublish")}
+                  </motion.button>
+                  <button
+                    onClick={() => publishMutation.mutate(true)}
+                    disabled={!canPublish}
+                    className="press-scale flex h-14 flex-1 items-center justify-center gap-2 rounded-xl border border-[var(--hairline-strong)] px-3 text-sm font-semibold transition-colors hover:bg-card disabled:opacity-50"
+                  >
+                    <Trophy className="h-4 w-4 shrink-0 text-brand-gold" />
+                    <span className="truncate">{t("record.sendComp")}</span>
+                  </button>
+                </div>
+                <button
+                  onClick={() => setDownloadOpen(true)}
+                  disabled={!canPublish}
+                  className="press-scale mt-2 flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-[var(--hairline-strong)] px-3 text-sm font-semibold transition-colors hover:bg-card disabled:opacity-50"
+                >
+                  <Download className="h-4 w-4 shrink-0" />
+                  <span>{t("download.button")}</span>
+                  <span dir="ltr" className="text-xs font-normal text-muted-foreground">
+                    {t("download.formats")}
+                  </span>
+                </button>
+                <DownloadDialog
+                  open={downloadOpen}
+                  onOpenChange={setDownloadOpen}
+                  source={downloadSource}
+                />
+              </>
+            )}
           </>
         )}
       </div>
