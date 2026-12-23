@@ -40,7 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class NativeMonitorPlugin extends Plugin {
 
     /** What the site checks before using anything past the monitor. */
-    private static final int ENGINE_VERSION = 3;
+    private static final int ENGINE_VERSION = 4;
 
     static {
         System.loadLibrary("native-monitor");
@@ -188,7 +188,7 @@ public class NativeMonitorPlugin extends Plugin {
     }
 
     private void startMonitor(PluginCall call) {
-        float gain = call.getFloat("gain", 0.28f);
+        float gain = call.getFloat("gain", 1f);
         if (nativeMonitor(true, gain)) call.resolve(info());
         else call.reject("Could not open the audio streams");
     }
@@ -215,13 +215,17 @@ public class NativeMonitorPlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
-        nativeMonitor(false, 0.28f);
+        nativeMonitor(false, 1f);
         call.resolve();
     }
 
     @PluginMethod
     public void getInfo(PluginCall call) {
         call.resolve(info());
+    }
+
+    private static double db(double linear) {
+        return linear > 0 ? Math.round(200 * Math.log10(linear)) / 10.0 : -120;
     }
 
     private JSObject info() {
@@ -248,6 +252,10 @@ public class NativeMonitorPlugin extends Plugin {
         ret.put("inputPreset", v[17]);
         ret.put("inputBurstFrames", v[18]);
         ret.put("outputBursts", v[19]);
+        ret.put("micPeakDb", db(v[20]));
+        ret.put("micRmsDb", db(v[21]));
+        ret.put("monitorLift", v[22]);
+        ret.put("monitorCushionFrames", v[23]);
         ret.put("route", route());
         ret.put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
         ret.put("android", android.os.Build.VERSION.SDK_INT);
@@ -488,7 +496,7 @@ public class NativeMonitorPlugin extends Plugin {
     protected void handleOnDestroy() {
         if (audioManager != null) audioManager.unregisterAudioDeviceCallback(deviceCallback);
         loadGeneration.incrementAndGet();
-        nativeMonitor(false, 0.28f);
+        nativeMonitor(false, 1f);
         nativeBackingUnload();
         loader.shutdownNow();
     }

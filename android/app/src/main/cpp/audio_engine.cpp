@@ -41,9 +41,18 @@
 
 namespace {
 
-// Same ceiling as the web monitor's WaveShaper (live-monitor.ts): a straight line up to half the
-// ceiling, then a tanh bend into it. Per sample, no lookahead, so it adds no delay.
-constexpr float kCeiling = 0.35f;
+// The monitor's ceiling: a straight line up to half of it, then a tanh bend into it. Per sample,
+// no lookahead, so it adds no delay. A touch above the web monitor's (live-monitor.ts): the voice
+// here is levelled first (the leveller in Engine::onAudioReady), so the ceiling only rounds peaks.
+// The levelled peaks sit about where the web monitor's fixed 0.28 put a full-voiced raw mic, which
+// the owner found right; louder (0.4, 0.55) was too loud in the ears.
+constexpr float kCeiling = 0.4f;
+// Where the levelled voice's peaks sit in the headphones, and how far the leveller may lift a
+// quiet mic. Below the gate (room noise, breathing) the level holds instead of climbing.
+constexpr float kVoicePeak = 0.22f;
+constexpr float kMaxLift = 6.0f;
+constexpr float kMinLift = 0.5f;
+constexpr float kGate = 0.015f;  // about -36 dBFS: above room noise and headphone bleed
 
 inline float softLimit(float x) {
     const float knee = kCeiling / 2.0f;
@@ -107,33 +116,37 @@ struct SegmentStart {
 class Engine;
 Engine *gEngine = nullptr;
 
-// The mic frames waiting to go to the headphones. The callback reads every mic frame that has
-// arrived and the headphones always get the oldest of them, but anything beyond one callback's
-// worth plus a small cushion is dropped: a backlog (from start-up, a late callback, a hiccup)
-// can never settle in as permanent delay the way it did inside Chrome's audio pipeline.
+// The mic frames waiting to go to the headphones: a small jitter buffer between the mic, which
+// delivers in its own bursts, and the output callback, which asks in other-sized ones. It is read
+// at a rate a hair off 1.0 (Engine::onAudioReady steers it), so the queue settles at the smallest
+// level that never runs dry, without dropping or padding audio: both of those chop the voice.
 class MonitorQueue {
 public:
     static constexpr int kSize = 1 << 14;
     void push(const float *v, int n) {
         for (int i = 0; i < n; i++) mBuf[(mWrite + i) & (kSize - 1)] = v[i];
         mWrite += n;
-        if (mWrite - mRead > kSize) mRead = mWrite - kSize;
+        if (available() > kSize - 4) mPos = static_cast<double>(mWrite - kSize / 2);
     }
-    int size() const { return static_cast<int>(mWrite - mRead); }
-    // Drops the oldest frames down to `keep`. Returns how many went.
-    int trimTo(int keep) {
-        const int drop = size() - keep;
-        if (drop <= 0) return 0;
-        mRead += drop;
-        return drop;
+    double available() const { return static_cast<double>(mWrite) - mPos; }
+    // The next sample at `step` frames per sample, interpolated. False when the queue is dry.
+    bool read(double step, float &out) {
+        const int64_t i0 = static_cast<int64_t>(mPos);
+        if (i0 + 1 >= mWrite) return false;
+        const float f = static_cast<float>(mPos - static_cast<double>(i0));
+        const float a = mBuf[i0 & (kSize - 1)], b = mBuf[(i0 + 1) & (kSize - 1)];
+        out = a + (b - a) * f;
+        mPos += step;
+        return true;
     }
-    float pop() { return mWrite > mRead ? mBuf[(mRead++) & (kSize - 1)] : 0.0f; }
-    void clear() { mRead = mWrite; }
+    // Skips ahead so only `keep` frames are left (a backlog after start-up or a stall).
+    void keepOnly(double keep) { mPos = std::max(mPos, static_cast<double>(mWrite) - keep); }
+    void clear() { mPos = static_cast<double>(mWrite); }
 
 private:
     float mBuf[kSize] = {};
     int64_t mWrite = 0;
-    int64_t mRead = 0;
+    double mPos = 0;
 };
 
 class Engine : public oboe::AudioStreamDataCallback, public oboe::AudioStreamErrorCallback {
@@ -144,7 +157,7 @@ public:
 
     // -- Settings read by the callback.
     std::atomic<bool> monitorOn{false};
-    std::atomic<float> monitorGain{0.28f};
+    std::atomic<float> monitorGain{1.0f};  // the page's multiplier on the levelled voice
     std::atomic<float> backingGain{1.0f};
     std::atomic<Backing *> backing{nullptr};
 
@@ -162,6 +175,12 @@ public:
     std::atomic<int64_t> monitorDropped{0};
     std::atomic<int64_t> monitorStarved{0};
     std::atomic<int> outputBursts{1};
+    // What the mic gives (before any gain), for the diagnostics: the loudest sample since the
+    // stream opened, the last half second's RMS, and the leveller's lift right now.
+    std::atomic<float> micPeak{0};
+    std::atomic<float> micRms{0};
+    std::atomic<float> monitorLift{1};
+    std::atomic<int> monitorCushion{0};
     // A pair (mic frame index, output frame index) the monitor just joined: the mic frame that
     // went out as that output frame. Both stream timestamps turn it into the real mic-to-ears
     // delay (monitorLatencyLocked).
@@ -179,6 +198,18 @@ public:
         inputLost.store(false);
         mQueue.clear();
         mLastXRuns = -1;
+        mStep = 1.0;
+        mCushion = std::max(24, input->getFramesPerBurst() / 2);
+        mWindowMin = 1e9;
+        mWindowPasses = 0;
+        mPasses = 0;
+        mHold = 0;
+        mEnv = 0;
+        mLift = 2.0f;
+        mSumSq = 0;
+        mSumN = 0;
+        micPeak.store(0);
+        micRms.store(0);
         mInBuf.assign(static_cast<size_t>(input->getBufferCapacityInFrames()) *
                           std::max(1, input->getChannelCount()) + 4096,
                       0.0f);
@@ -235,17 +266,47 @@ public:
             if (!fifo.push(mMono.data(), got)) droppedFrames.fetch_add(got);
         }
 
-        // The ears get the newest: at most this pass plus a small cushion stays queued.
+        // The mic's own level, for the leveller and the diagnostics.
+        float peak = micPeak.load(std::memory_order_relaxed);
+        for (int i = 0; i < got; i++) {
+            const float a = std::fabs(mMono[i]);
+            peak = std::max(peak, a);
+            mSumSq += static_cast<double>(mMono[i]) * mMono[i];
+            mEnv = a > mEnv ? a : mEnv * 0.99995f;  // instant attack, ~0.4s release
+        }
+        mSumN += got;
+        micPeak.store(peak, std::memory_order_relaxed);
+        if (mSumN >= rate / 2) {
+            micRms.store(static_cast<float>(std::sqrt(mSumSq / mSumN)), std::memory_order_relaxed);
+            mSumSq = 0;
+            mSumN = 0;
+        }
+
+        // The leveller: lifts the voice so its peaks sit at kVoicePeak whatever the mic's
+        // sensitivity. It comes down fast (a loud note) and goes up slowly, and holds below the
+        // gate, so silence and the room are never pumped up.
+        const float liftFrom = mLift;
+        if (mEnv > kGate) {
+            const float want = std::max(kMinLift, std::min(kMaxLift, kVoicePeak / mEnv));
+            if (want < mLift) mLift = want;
+            else mLift = std::min(want, mLift * (1.0f + 0.7f * numFrames / rate));  // ~+6 dB/s
+        }
+        monitorLift.store(mLift, std::memory_order_relaxed);
+
+        // The ears: the queue's oldest frames. A big backlog (start-up, a stalled callback) is
+        // skipped at once; anything smaller is drained by reading a touch faster.
         mQueue.push(mMono.data(), got);
-        const int cushion = std::max(16, numFrames / 4);
-        const int dropped = mQueue.trimTo(numFrames + cushion);
-        if (dropped > 0 && mLastXRuns >= 0) monitorDropped.fetch_add(dropped);
-        const int queued = mQueue.size();
+        const double need = numFrames * mStep + mCushion;
+        if (mQueue.available() > need + rate * 0.02) {
+            if (mPasses > 8) monitorDropped.fetch_add(static_cast<int64_t>(mQueue.available() - need));
+            mQueue.keepOnly(need);
+        }
+        const double queued = mQueue.available();
         if (queued > 0) {
-            monPairIn.store(input->getFramesRead() - queued, std::memory_order_relaxed);
+            monPairIn.store(input->getFramesRead() - static_cast<int64_t>(queued),
+                            std::memory_order_relaxed);
             monPairOut.store(output->getFramesWritten(), std::memory_order_relaxed);
         }
-        if (queued < numFrames && mLastXRuns >= 0) monitorStarved.fetch_add(1);
 
         const bool play = playing.load(std::memory_order_relaxed) && b;
         const float bg = backingGain.load(std::memory_order_relaxed);
@@ -253,9 +314,7 @@ public:
         const int64_t total = b ? b->frames() : 0;
         const bool mon = monitorOn.load(std::memory_order_relaxed);
         const float mg = monitorGain.load(std::memory_order_relaxed);
-        // Frames the queue is short this pass go out as silence at the start, so the voice that
-        // is there lines up with the end of the buffer, as late as it can't be helped and no later.
-        const int lead = std::max(0, numFrames - queued);
+        bool dry = false;
         for (int i = 0; i < numFrames; i++) {
             float l = 0, r = 0;
             if (play) {
@@ -268,9 +327,17 @@ public:
                 }
                 mSrcPos += step;
             }
-            const float v = i >= lead ? mQueue.pop() : 0.0f;
+            float v;
+            if (mQueue.read(mStep, v)) {
+                mHold = v;
+            } else {
+                dry = true;  // ran dry: fade the last sample out instead of a click
+                mHold *= 0.97f;
+                v = mHold;
+            }
             if (mon) {
-                const float m = softLimit(v * mg);
+                const float lift = liftFrom + (mLift - liftFrom) * (static_cast<float>(i) / numFrames);
+                const float m = softLimit(v * lift * mg);
                 l += m;
                 r += m;
             }
@@ -283,6 +350,24 @@ public:
             }
         }
         if (b) positionSeconds.store(mSrcPos / b->rate, std::memory_order_relaxed);
+
+        // Steering the queue: over each ~0.1s window, the lowest the queue got after a pass is
+        // its real slack. More slack than the cushion is delay, read off by speeding up a little
+        // (at most 0.4%, a pitch shift far below hearing); less, by slowing down. Running dry
+        // means the mic's timing is rougher than the cushion allows: the cushion grows.
+        mPasses++;
+        if (dry && mPasses > 8) {
+            monitorStarved.fetch_add(1);
+            mCushion = std::min(mCushion + 24, std::max(192, 4 * input->getFramesPerBurst()));
+        }
+        mWindowMin = std::min(mWindowMin, mQueue.available());
+        if (++mWindowPasses * numFrames >= rate / 10) {
+            const double slack = mWindowMin - mCushion;
+            mStep = 1.0 + std::max(-0.004, std::min(0.004, slack / (0.25 * rate)));
+            mWindowMin = 1e9;
+            mWindowPasses = 0;
+        }
+        monitorCushion.store(mCushion, std::memory_order_relaxed);
 
         // The output buffer starts at one burst, the least the phone can be fed, and only grows
         // a burst at a time when the phone actually runs dry (an underrun), up to four.
@@ -319,6 +404,16 @@ public:
 private:
     double mSrcPos = 0;  // backing position in its own frames; the callback owns it while playing
     MonitorQueue mQueue;
+    double mStep = 1.0;       // queue frames read per output frame
+    int mCushion = 48;        // the slack the queue keeps against the mic's timing, in frames
+    double mWindowMin = 1e9;  // the queue's low point in the current steering window
+    int mWindowPasses = 0;
+    int64_t mPasses = 0;
+    float mHold = 0;
+    float mEnv = 0;           // the mic's peak envelope
+    float mLift = 2.0f;       // the leveller's gain
+    double mSumSq = 0;
+    int mSumN = 0;
     std::vector<float> mInBuf;
     std::vector<float> mMono;
     int32_t mLastXRuns = -1;
@@ -677,7 +772,7 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(nativeInfo)(JNIEnv *env, jclass) {
     Engine &e = engine();
     const bool open = isOpenLocked();
     auto xr = open ? gOutput->getXRunCount() : oboe::ResultWithValue<int32_t>(oboe::Result::ErrorNull);
-    double v[20] = {
+    double v[24] = {
         streamLatencyMs(gInput),
         streamLatencyMs(gOutput),
         open ? (double) gOutput->getSampleRate() : -1,
@@ -698,9 +793,13 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(nativeInfo)(JNIEnv *env, jclass) {
         open ? (double) static_cast<int>(gInput->getInputPreset()) : -1,
         open ? (double) gInput->getFramesPerBurst() : -1,
         (double) e.outputBursts.load(),
+        (double) e.micPeak.load(),
+        (double) e.micRms.load(),
+        (double) e.monitorLift.load(),
+        (double) e.monitorCushion.load(),
     };
-    jdoubleArray arr = env->NewDoubleArray(20);
-    env->SetDoubleArrayRegion(arr, 0, 20, v);
+    jdoubleArray arr = env->NewDoubleArray(24);
+    env->SetDoubleArrayRegion(arr, 0, 24, v);
     return arr;
 }
 

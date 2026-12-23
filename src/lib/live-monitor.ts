@@ -27,7 +27,12 @@
  * is rebuilt.
  */
 
-import { hasNativeMonitor, NativeAudio, sendAudioDiagnostics } from "@/lib/native-audio";
+import {
+  hasNativeMonitor,
+  NativeAudio,
+  nativeEngineVersion,
+  sendAudioDiagnostics,
+} from "@/lib/native-audio";
 
 export { hasNativeMonitor };
 
@@ -36,6 +41,9 @@ export { hasNativeMonitor };
 // on top of this distorted and brought the room's hiss up with the voice, and 0.55 on the raw
 // (unprocessed) mic was still too loud in the ears — so was 0.4.
 const MONITOR_GAIN = 0.28;
+// The app's engine levels the voice itself (audio_engine.cpp: the phone's built-in mic, through
+// Android's live-monitoring source, comes in at its own level), so the page passes it no gain.
+const NATIVE_MONITOR_GAIN = 1;
 // Ceiling for the monitor's soft limiter (see monitorLimiterCurve): below this the voice passes
 // untouched, above it a shout or a plosive is rounded off instead of blasting the headphones.
 const MONITOR_CEILING = 0.35;
@@ -84,9 +92,13 @@ export async function openLiveMonitor(
   onEnded?: () => void,
 ): Promise<LiveMonitor> {
   if (hasNativeMonitor()) {
-    await NativeAudio.start({ gain: MONITOR_GAIN });
+    // An older app (engine 3) has no leveller: it still gets the fixed gain.
+    const levelled = (await nativeEngineVersion()) >= 4;
+    await NativeAudio.start({ gain: levelled ? NATIVE_MONITOR_GAIN : MONITOR_GAIN });
     // Once the streams have settled, what the phone gave the monitor (stream modes, the measured
-    // mic-to-ears delay) goes to the server log, so a delay is diagnosed from real numbers.
+    // mic-to-ears delay) goes to the server log, so a delay is diagnosed from real numbers; and
+    // again when it closes, with the whole session's counts and the mic's level while singing.
+    const opened = Date.now();
     const report = setTimeout(() => sendAudioDiagnostics("monitor"), 3000);
     let stopped = false;
     return {
@@ -95,7 +107,10 @@ export async function openLiveMonitor(
         if (stopped) return;
         stopped = true;
         clearTimeout(report);
-        NativeAudio.stop().catch(() => {});
+        const seconds = Math.round((Date.now() - opened) / 1000);
+        const last =
+          seconds > 5 ? sendAudioDiagnostics("monitor-end", { seconds }) : Promise.resolve();
+        last.finally(() => NativeAudio.stop().catch(() => {}));
       },
     };
   }

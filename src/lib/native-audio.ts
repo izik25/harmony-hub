@@ -77,7 +77,8 @@ export function hasNativeMonitor(): boolean {
 
 let versionPromise: Promise<number> | null = null;
 /** The app's engine version: 0 in a browser, 1 for an app with only the monitor, 2 with native
- * takes, 3 with native headphone detection and the page's own mic capture left out. */
+ * takes, 3 with native headphone detection and the page's own mic capture left out, 4 with the
+ * steered monitor buffer and the voice leveller. */
 export function nativeEngineVersion(): Promise<number> {
   if (!hasNativeMonitor()) return Promise.resolve(0);
   versionPromise ??= NativeAudio.getInfo()
