@@ -30,8 +30,18 @@ export type SongScale = {
 const BLOCK_SEC = 2;
 /** A pitch class counts as played in a block from this share of the block's strongest one. */
 const IN_USE_OF_MAX = 0.3;
-/** A pitch class played in at least this share of the song's blocks is part of its core. */
+/** A pitch class played in at least this share of the song's blocks is part of its core. Checked
+ * against what's actually sung (2026-12-23): on the 29 takes in production, 92% of steadily sung
+ * notes sit in the core and its sections, and what's left is scattered from take to take (missed
+ * notes), not one note the melody keeps using. Notes under this line (a piano playback's 15-18%)
+ * were barely sung, so letting them in would only give a note sung between two a wrong target. */
 const CORE_PRESENCE = 0.2;
+/** A note outside the core joins a stretch only when the music plays it this strongly there
+ * (share of the block's strongest pitch class) and in a neighboring block too, a chord held for
+ * more than a bar. At IN_USE_OF_MAX with no hold, passing tones, slides and overtones let 9-12
+ * notes into whole stretches of some songs (39% of one), where tuning is then barely more than
+ * the nearest semitone. */
+const EXTRA_OF_MAX = 0.5;
 /** Peaks further than this from the playback's own semitone grid are drums, noise or slides, not
  * notes. Semitones. */
 const MAX_PEAK_DEVIATION = 0.3;
@@ -201,12 +211,23 @@ export function measureSongScale(data: Float32Array, sampleRate: number): ScaleM
   );
   const core = presence.flatMap((p, pc) => (p >= CORE_PRESENCE ? [pc] : []));
 
-  // Each block's notes: the core plus anything it or a neighbor plays (a bar either side — a
-  // passing chord's notes are sung around it, not just under it).
+  // Notes outside the core a block plays strongly (EXTRA_OF_MAX) and that its neighbor plays too.
+  const extras = blocks.map((chroma, b) => {
+    const set = new Set<number>();
+    const max = Math.max(...chroma);
+    if (!inUse[b] || max <= 0) return set;
+    for (let pc = 0; pc < 12; pc++) {
+      if (core.includes(pc) || chroma[pc] < EXTRA_OF_MAX * max) continue;
+      if (inUse[b - 1]?.has(pc) || inUse[b + 1]?.has(pc)) set.add(pc);
+    }
+    return set;
+  });
+  // Each block's notes: the core plus those extras from it or a neighbor (a bar either side — a
+  // chord's notes are sung around it, not just under it).
   const blockScales = inUse.map((_, b) => {
     const set = new Set(core);
     for (let j = Math.max(0, b - 1); j <= Math.min(blockCount - 1, b + 1); j++) {
-      for (const pc of inUse[j] ?? []) set.add(pc);
+      for (const pc of extras[j]) set.add(pc);
     }
     return [...set].sort((x, y) => x - y);
   });
@@ -222,6 +243,9 @@ export function measureSongScale(data: Float32Array, sampleRate: number): ScaleM
     const sum = chroma.reduce((a, v) => a + v, 0);
     if (sum > 0) for (let pc = 0; pc < 12; pc++) total[pc] += chroma[pc] / sum;
   }
+  // The key name, for display only: the Krumhansl-Kessler fit names the note the song centers on.
+  // Checked against the notes (2026-12-23): a song centered on G with A♭ in it is G Phrygian, which
+  // is how much of this music goes, so "G minor" is the right name and not a contradiction.
   let best = { tonic: 0, mode: "major" as "major" | "minor", r: -Infinity };
   for (let tonic = 0; tonic < 12; tonic++) {
     const rotated = Array.from({ length: 12 }, (_, i) => total[(i + tonic) % 12]);

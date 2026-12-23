@@ -311,8 +311,6 @@ export const es = {
     reportKey: "Tonalidad detectada: {{key}}",
     reportKeySong:
       "Tonalidad de la canción: {{key}} — guardada con la pista, así cada nota se afina a la escala de la canción",
-    reportKeyShifted:
-      "Tonalidad de la canción: {{key}} — cantaste a {{shift}} semitonos de la tonalidad de la pista y la escala se movió contigo",
     reportTuning:
       "La pista está afinada {{cents}} cents lejos de la afinación estándar; tus notas se afinan a la propia pista",
     reportPitchFixed:

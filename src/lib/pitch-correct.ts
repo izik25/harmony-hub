@@ -62,8 +62,8 @@ function lowpass(data: Float32Array, sampleRate: number, hz: number): Float32Arr
  * karaoke track by song-scale.ts), never a major/minor template guessed from the take: the songs
  * sung here (Mizrahi, Israeli pop) are full of notes outside major/minor — on the owner's takes a
  * quarter of the notes sat outside even the best-fitting one — and the template sent 8-14% of
- * notes a semitone away from what was sung (2026-12-03). Without a map (an original song, or a map
- * that doesn't fit the take, see fitScale) it's the nearest semitone.
+ * notes a semitone away from what was sung (2026-12-03). Without a map (an original song over a
+ * beat of the singer's own) it's the nearest semitone.
  */
 export function targetNoteFreq(freq: number, scale?: readonly number[], referenceA4 = 440): number {
   const semitones = 12 * Math.log2(freq / referenceA4);
@@ -280,29 +280,16 @@ const NO_SCALE: ScaleAt = () => undefined;
  * either side. */
 const SCALE_BOUNDARY_SEC = 0.75;
 /** Notes this close to a semitone (after the singer's steady offset) were sung on purpose — what
- * checks whether the playback's notes fit this take. Semitones. */
+ * the share of singing outside the playback's notes is measured on. Semitones. */
 const SCALE_FIT_SURE = 0.25;
-/** A shifted scale is used only when it fits the confidently sung singing this well (share outside
- * it at most) — a clean key change, sung in the shifted key. */
-const SCALE_FIT_MAX_MISS = 0.06;
-/** A shifted scale is only tried when this much of the singing misses the track's own key. */
-const SCALE_SHIFT_MIN_MISS = 0.2;
-/** Under this much confidently sung singing, seconds, there's too little to try a shift on. */
-const SCALE_FIT_MIN_SEC = 3;
 
-/** How the playback's notes were applied to a take: `shift` semitones (non-zero when the key was
- * changed while recording and not stored) and the share of confidently sung singing outside them.
- * null only when no map was given and the take is tuned to the nearest semitone. */
-export type ScaleFit = { shift: number; miss: number } | null;
+/** How the playback's notes sat against a take: the share of confidently sung singing outside
+ * them. null only when no map was given and the take is tuned to the nearest semitone. */
+export type ScaleFit = { miss: number } | null;
 
-/** Per-frame pitch classes from a ScaleMap, shifted by `shift` semitones, both sides of a section
- * change counted near it (SCALE_BOUNDARY_SEC). */
-function scaleResolver(
-  map: ScaleMap,
-  track: PitchTrack,
-  sampleRate: number,
-  shift: number,
-): ScaleAt {
+/** Per-frame pitch classes from a ScaleMap, both sides of a section change counted near it
+ * (SCALE_BOUNDARY_SEC). */
+function scaleResolver(map: ScaleMap, track: PitchTrack, sampleRate: number): ScaleAt {
   const n = track.f0.length;
   const perFrame: (readonly number[])[] = new Array(n);
   const shared = new Map<string, number[]>();
@@ -313,7 +300,7 @@ function scaleResolver(
       const start = k === 0 ? -Infinity : map[k].start;
       const end = k + 1 < map.length ? map[k + 1].start : Infinity;
       if (end < t - SCALE_BOUNDARY_SEC || start > t + SCALE_BOUNDARY_SEC) continue;
-      for (const pc of map[k].scale) set.add((((pc + shift) % 12) + 12) % 12);
+      for (const pc of map[k].scale) set.add(pc);
     }
     const scale = [...set].sort((a, b) => a - b);
     const key = scale.join();
@@ -323,14 +310,13 @@ function scaleResolver(
 }
 
 /**
- * Which key the playback's notes apply in. A note sung squarely on a semitone (SCALE_FIT_SURE)
- * that the map doesn't have is a miss. When a lot of the singing misses (SCALE_SHIFT_MIN_MISS) and
- * one shifted scale fits it cleanly (SCALE_FIT_MAX_MISS), the take was sung in another key — a
- * live key change from before it was stored with the take — and that shift is used. Otherwise the
- * map is used as is, however much the singing misses it: the playback is what the voice is heard
- * against, so its notes are the right targets. Dropping the map for a pitchy take, as this did
- * until 2026-12-23, left the nearest semitone — a coin toss on every note sung between two — and
- * on the owner's take tuned 26% of the singing onto notes the music wasn't playing.
+ * The playback's notes, exactly as stored with the track and moved by the take's own stored key
+ * change (takeScaleMap in studio.tsx): the playback is what the voice is heard against, so its
+ * notes are the targets, however much a pitchy take misses them. This used to guess a key change
+ * from the singing too (a shifted scale whenever 20% missed and one shift fit) for takes from before
+ * the record page stored it; now that every take carries it, that guess could only aim a take at
+ * the wrong key, so it's gone (2026-12-23). Dropping the map for a pitchy take, as this did until
+ * earlier that day, left the nearest semitone, a coin toss on every note sung between two.
  */
 function fitScale(
   map: ScaleMap | undefined,
@@ -340,32 +326,19 @@ function fitScale(
   sampleRate: number,
 ): { scaleAt: ScaleAt; fit: ScaleFit } {
   if (!map || map.length === 0) return { scaleAt: NO_SCALE, fit: null };
-  const base = scaleResolver(map, track, sampleRate, 0);
-  const misses = new Float64Array(12);
+  const scaleAt = scaleResolver(map, track, sampleRate);
+  let misses = 0;
   let sure = 0;
   for (const note of notes) {
     const meant = note.centerSemis - bias;
     if (Math.abs(meant - Math.round(meant)) > SCALE_FIT_SURE) continue;
     const length = note.end - note.start;
-    const pc = pitchClassOf(meant);
-    const scale = base((note.start + note.end) >> 1) ?? [];
     sure += length;
-    for (let shift = 0; shift < 12; shift++) {
-      if (!scale.includes((pc - shift + 12) % 12)) misses[shift] += length;
+    if (!(scaleAt((note.start + note.end) >> 1) ?? []).includes(pitchClassOf(meant))) {
+      misses += length;
     }
   }
-  const asIs = { scaleAt: base, fit: { shift: 0, miss: sure > 0 ? misses[0] / sure : 0 } };
-  if ((sure * track.hop) / sampleRate < SCALE_FIT_MIN_SEC) return asIs;
-  // Only a clear key change counts: a pitchy take in the track's key must not be aimed at a
-  // shifted scale that happens to fit some of its misses better.
-  if (misses[0] / sure < SCALE_SHIFT_MIN_MISS) return asIs;
-  let shift = 0;
-  for (let s = 1; s < 12; s++) if (misses[s] < misses[shift]) shift = s;
-  if (shift === 0 || misses[shift] / sure > SCALE_FIT_MAX_MISS) return asIs;
-  return {
-    scaleAt: scaleResolver(map, track, sampleRate, shift),
-    fit: { shift: shift > 6 ? shift - 12 : shift, miss: misses[shift] / sure },
-  };
+  return { scaleAt, fit: { miss: sure > 0 ? misses / sure : 0 } };
 }
 
 type Note = {

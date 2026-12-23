@@ -349,8 +349,6 @@ const en = {
     reportKey: "Detected key: {{key}}",
     reportKeySong:
       "Song key: {{key}} — stored with the playback, so every note is tuned to the song's own scale",
-    reportKeyShifted:
-      "Song key: {{key}} — you sang {{shift}} semitones from the playback's key, and the scale moved with you",
     reportTuning:
       "The track is tuned {{cents}} cents away from standard pitch — your notes are tuned to the track itself",
     reportPitchFixed:
@@ -1398,8 +1396,6 @@ const he = {
     reportGate: "הוסר רעש רקע בין המשפטים",
     reportKey: "סולם שזוהה: {{key}}",
     reportKeySong: "סולם השיר: {{key}} — שמור עם הפלייבק, כך שכל תו מכוון לסולם של השיר עצמו",
-    reportKeyShifted:
-      "סולם השיר: {{key}} — שרת {{shift}} חצאי טונים מהסולם של הפלייבק, והסולם זז איתך",
     reportTuning: "הפלייבק מכוון {{cents}} סנט מהכיוון הסטנדרטי — התווים שלך מכוונים לפלייבק עצמו",
     reportPitchFixed:
       "אוטוטיון לפי השירה שלך, שורה אחרי שורה: {{range}} (ממוצע {{pct}}%) — עדין איפה ששרת מדויק, חזק יותר איפה שברחת. {{off}} מתוך {{notes}} תווים היו לא מדויקים — ממוצע {{before}} → {{after}} סנט",
@@ -2439,8 +2435,6 @@ const ar = {
     reportKey: "المقام المكتشف: {{key}}",
     reportKeySong:
       "مقام الأغنية: {{key}} — محفوظ مع الموسيقى، فتُضبط كل نغمة على سلّم الأغنية نفسها",
-    reportKeyShifted:
-      "مقام الأغنية: {{key}} — غنّيت على بُعد {{shift}} أنصاف درجات من مقام الموسيقى، فانتقل السلّم معك",
     reportTuning:
       "المقطع الموسيقي مضبوط على بُعد {{cents}} سنت من الطبقة القياسية — نغماتك تُضبط على المقطع نفسه",
     reportPitchFixed:

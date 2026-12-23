@@ -1197,18 +1197,8 @@ function StudioPage() {
       const keyLabel = (tonic: number, mode: "major" | "minor") =>
         `${NOTE_NAMES[((tonic % 12) + 12) % 12]} ${t(mode === "major" ? "studio.modeMajor" : "studio.modeMinor")}`;
       if (stored && fit) {
-        const key = keyLabel(
-          stored.tonic + (draft?.backingPitchSemitones ?? 0) + fit.shift,
-          stored.mode,
-        );
-        lines.push(
-          fit.shift === 0
-            ? { key: "studio.reportKeySong", values: { key } }
-            : {
-                key: "studio.reportKeyShifted",
-                values: { key, shift: `${fit.shift > 0 ? "+" : ""}${fit.shift}` },
-              },
-        );
+        const key = keyLabel(stored.tonic + (draft?.backingPitchSemitones ?? 0), stored.mode);
+        lines.push({ key: "studio.reportKeySong", values: { key } });
       } else if (song.key) {
         lines.push({
           key: "studio.reportKey",
