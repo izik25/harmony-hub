@@ -16,10 +16,13 @@ export const KARAOKE_INTRO_SKIPS: Record<string, number> = {
   "Billie Eilish - lovely": 10,
   // קריוקי פסנתר (kpsanter): "don't support piracy" + subscribe animation
   "אופק אדנק - נתתי לך בית": 12,
+  "איתי לוי - בשעות הבודדות": 12,
+  "איתי לוי - שקרים יפים": 12,
   "איתי לוי - קריוקי פסנתר 06": 13,
   "נדב חנציס - אהבה ראשונה": 11,
   "עדן חסון - שקיעות אדומות": 9,
   "פאר טסי - המדומיין": 5,
+  "פאר טסי - מה יהיה מחר": 12,
   "רואי אדם - אבי הטחול": 14,
   "ששון שאולוב - נווה הדרים": 13,
   "ששון שאולוב - סתם": 12,
@@ -29,6 +32,8 @@ export const KARAOKE_INTRO_SKIPS: Record<string, number> = {
   "נינט טייב - היא יודעת": 4,
   // בר קריוקי logo
   "בר צברי - ילדה מטורפת": 4,
+  // בר קריוקי logo, then the title card over ~5s of silence
+  "מור - מטריקס": 9,
   // שרים קריוקי logo + credits over a near-silent bed
   "נסרין קדרי - לומדת ללכת": 6,
   // leading silence only
