@@ -27,7 +27,7 @@
  * is rebuilt.
  */
 
-import { hasNativeMonitor, NativeAudio } from "@/lib/native-audio";
+import { hasNativeMonitor, NativeAudio, sendAudioDiagnostics } from "@/lib/native-audio";
 
 export { hasNativeMonitor };
 
@@ -84,14 +84,17 @@ export async function openLiveMonitor(
   onEnded?: () => void,
 ): Promise<LiveMonitor> {
   if (hasNativeMonitor()) {
-    const info = await NativeAudio.start({ gain: MONITOR_GAIN });
-    console.info("[monitor] native", info);
+    await NativeAudio.start({ gain: MONITOR_GAIN });
+    // Once the streams have settled, what the phone gave the monitor (stream modes, the measured
+    // mic-to-ears delay) goes to the server log, so a delay is diagnosed from real numbers.
+    const report = setTimeout(() => sendAudioDiagnostics("monitor"), 3000);
     let stopped = false;
     return {
       resume: () => {},
       dispose: () => {
         if (stopped) return;
         stopped = true;
+        clearTimeout(report);
         NativeAudio.stop().catch(() => {});
       },
     };

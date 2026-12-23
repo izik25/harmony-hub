@@ -1,7 +1,11 @@
 package com.studio26.app;
 
 import android.Manifest;
+import android.content.Context;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
@@ -36,7 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class NativeMonitorPlugin extends Plugin {
 
     /** What the site checks before using anything past the monitor. */
-    private static final int ENGINE_VERSION = 2;
+    private static final int ENGINE_VERSION = 3;
 
     static {
         System.loadLibrary("native-monitor");
@@ -55,8 +59,115 @@ public class NativeMonitorPlugin extends Plugin {
     private static native void nativeTakeTrim(double seconds);
     private static native void nativeTakeDiscard();
     private static native double[] nativeTakeWrite(String path);
+    private static native void nativeSetInputDevice(int deviceId);
 
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
+    private AudioManager audioManager;
+
+    // Headphones plugged or pulled: the page hears about it as a "routeChange" (native-audio.ts
+    // turns that into the devicechange the page already listens for).
+    private final AudioDeviceCallback deviceCallback = new AudioDeviceCallback() {
+        @Override
+        public void onAudioDevicesAdded(AudioDeviceInfo[] added) {
+            pickBuiltInMic();
+            notifyListeners("routeChange", route());
+        }
+
+        @Override
+        public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) {
+            pickBuiltInMic();
+            notifyListeners("routeChange", route());
+        }
+    };
+
+    @Override
+    public void load() {
+        audioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        pickBuiltInMic();
+        audioManager.registerAudioDeviceCallback(deviceCallback, null);
+    }
+
+    /** The engine always listens on the phone's own mic: a USB-C or Bluetooth headset's mic goes
+     * through a far slower path, and its delay lands right in the singer's ears. */
+    private void pickBuiltInMic() {
+        int id = 0;
+        for (AudioDeviceInfo d : audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+            if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_MIC) {
+                id = d.getId();
+                break;
+            }
+        }
+        nativeSetInputDevice(id);
+    }
+
+    private static String routeType(int type) {
+        switch (type) {
+            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+                return "wired";
+            case AudioDeviceInfo.TYPE_USB_HEADSET:
+            case AudioDeviceInfo.TYPE_USB_DEVICE:
+            case AudioDeviceInfo.TYPE_USB_ACCESSORY:
+                return "usb";
+            case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+            case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+            case 26: // TYPE_BLE_HEADSET
+            case 27: // TYPE_BLE_SPEAKER
+            case 30: // TYPE_BLE_BROADCAST
+                return "bluetooth";
+            case AudioDeviceInfo.TYPE_BUILTIN_MIC:
+                return "builtin_mic";
+            case AudioDeviceInfo.TYPE_BUILTIN_SPEAKER:
+                return "speaker";
+            case AudioDeviceInfo.TYPE_BUILTIN_EARPIECE:
+                return "earpiece";
+            default:
+                return "type" + type;
+        }
+    }
+
+    /** Where the phone's sound goes: wired beats USB beats Bluetooth, the way Android routes media. */
+    private JSObject route() {
+        String best = null;
+        String name = "";
+        int rank = 0;
+        for (AudioDeviceInfo d : audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            String t = routeType(d.getType());
+            int r = t.equals("wired") ? 3 : t.equals("usb") ? 2 : t.equals("bluetooth") && d.getType() != AudioDeviceInfo.TYPE_BLUETOOTH_SCO ? 1 : 0;
+            if (r > rank) {
+                rank = r;
+                best = t;
+                name = String.valueOf(d.getProductName());
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("headphones", best != null);
+        ret.put("type", best == null ? "speaker" : best);
+        ret.put("name", name);
+        return ret;
+    }
+
+    private String deviceType(double id) {
+        if (id <= 0) return "default";
+        for (AudioDeviceInfo d : audioManager.getDevices(AudioManager.GET_DEVICES_ALL)) {
+            if (d.getId() == (int) id) return routeType(d.getType());
+        }
+        return "unknown";
+    }
+
+    @PluginMethod
+    public void audioRoute(PluginCall call) {
+        call.resolve(route());
+    }
+
+    /** CLOCK_MONOTONIC, the clock the engine's timestamps are on, for the page to line a camera
+     * take's video up with the native vocal. */
+    @PluginMethod
+    public void clock(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("seconds", System.nanoTime() / 1e9);
+        call.resolve(ret);
+    }
     private final AtomicInteger loadGeneration = new AtomicInteger();
 
     // ---- Hear yourself ----------------------------------------------------------------------
@@ -82,6 +193,26 @@ public class NativeMonitorPlugin extends Plugin {
         else call.reject("Could not open the audio streams");
     }
 
+    /** The engine records the take itself (the page opens no mic inside the app), so Android's
+     * mic permission is asked for here. Resolves { granted }. */
+    @PluginMethod
+    public void ensureMic(PluginCall call) {
+        if (getPermissionState("microphone") == PermissionState.GRANTED) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        requestPermissionForAlias("microphone", call, "ensureMicResult");
+    }
+
+    @PermissionCallback
+    private void ensureMicResult(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", getPermissionState("microphone") == PermissionState.GRANTED);
+        call.resolve(ret);
+    }
+
     @PluginMethod
     public void stop(PluginCall call) {
         nativeMonitor(false, 0.28f);
@@ -102,6 +233,26 @@ public class NativeMonitorPlugin extends Plugin {
         ret.put("sampleRate", v[2]);
         ret.put("inputExclusive", v[3] == 1.0);
         ret.put("outputExclusive", v[4] == 1.0);
+        ret.put("inputMmap", v[5] == 1.0);
+        ret.put("outputMmap", v[6] == 1.0);
+        ret.put("inputLowLatency", v[7] == 1.0);
+        ret.put("outputLowLatency", v[8] == 1.0);
+        ret.put("burstFrames", v[9]);
+        ret.put("outputBufferFrames", v[10]);
+        ret.put("inputDevice", deviceType(v[11]));
+        ret.put("outputDevice", deviceType(v[12]));
+        ret.put("monitorLatencyMs", v[13]);
+        ret.put("outputXRuns", v[14]);
+        ret.put("monitorDroppedFrames", v[15]);
+        ret.put("monitorStarvedCallbacks", v[16]);
+        ret.put("inputPreset", v[17]);
+        ret.put("inputBurstFrames", v[18]);
+        ret.put("outputBursts", v[19]);
+        ret.put("route", route());
+        ret.put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
+        ret.put("android", android.os.Build.VERSION.SDK_INT);
+        ret.put("lowLatencyFeature", getContext().getPackageManager().hasSystemFeature("android.hardware.audio.low_latency"));
+        ret.put("proAudioFeature", getContext().getPackageManager().hasSystemFeature("android.hardware.audio.pro"));
         return ret;
     }
 
@@ -300,6 +451,7 @@ public class NativeMonitorPlugin extends Plugin {
         ret.put("latencySeconds", v[2]);
         ret.put("sampleRate", v[3]);
         ret.put("droppedFrames", v[4]);
+        ret.put("startMonotonicSeconds", v[5]);
         call.resolve(ret);
     }
 
@@ -334,6 +486,7 @@ public class NativeMonitorPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        if (audioManager != null) audioManager.unregisterAudioDeviceCallback(deviceCallback);
         loadGeneration.incrementAndGet();
         nativeMonitor(false, 0.28f);
         nativeBackingUnload();

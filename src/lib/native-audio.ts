@@ -9,6 +9,13 @@
  * guesses, which ran ~220ms short on the owner's Samsung.
  */
 import { Capacitor, registerPlugin } from "@capacitor/core";
+import { reportAudioDiagnostics } from "@/functions/diagnostics";
+
+export type AudioRoute = {
+  headphones: boolean;
+  type: "wired" | "usb" | "bluetooth" | "speaker";
+  name: string;
+};
 
 export type NativeInfo = {
   engine?: number;
@@ -17,6 +24,9 @@ export type NativeInfo = {
   sampleRate: number;
   inputExclusive: boolean;
   outputExclusive: boolean;
+  /** Engine 3+: the real mic-to-ears delay, from both streams' timestamps. */
+  monitorLatencyMs?: number;
+  [key: string]: unknown;
 };
 
 /** A finished native take: a 16-bit mono WAV in the app's cache. */
@@ -29,6 +39,8 @@ export type NativeTake = {
   latencySeconds: number;
   sampleRate: number;
   droppedFrames: number;
+  /** CLOCK_MONOTONIC second the take's first sample was captured (engine 3+). */
+  startMonotonicSeconds?: number;
 };
 
 type NativeAudioPlugin = {
@@ -49,6 +61,10 @@ type NativeAudioPlugin = {
     offset: number;
     length: number;
   }): Promise<{ data: string; size: number }>;
+  audioRoute(): Promise<AudioRoute>;
+  ensureMic(): Promise<{ granted: boolean }>;
+  clock(): Promise<{ seconds: number }>;
+  addListener(event: "routeChange", cb: (route: AudioRoute) => void): Promise<unknown>;
 };
 
 /** Registered under the plugin's first name, from when it was only the monitor. */
@@ -59,15 +75,73 @@ export function hasNativeMonitor(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable("NativeMonitor");
 }
 
-let enginePromise: Promise<boolean> | null = null;
-/** Inside an app new enough to play the backing and record the take natively (engine 2+). An app
- * installed before that only has the monitor. */
-export function hasNativeEngine(): Promise<boolean> {
-  if (!hasNativeMonitor()) return Promise.resolve(false);
-  enginePromise ??= NativeAudio.getInfo()
-    .then((info) => (info.engine ?? 1) >= 2)
-    .catch(() => false);
-  return enginePromise;
+let versionPromise: Promise<number> | null = null;
+/** The app's engine version: 0 in a browser, 1 for an app with only the monitor, 2 with native
+ * takes, 3 with native headphone detection and the page's own mic capture left out. */
+export function nativeEngineVersion(): Promise<number> {
+  if (!hasNativeMonitor()) return Promise.resolve(0);
+  versionPromise ??= NativeAudio.getInfo()
+    .then((info) => info.engine ?? 1)
+    .catch(() => 0);
+  return versionPromise;
+}
+
+/** Inside an app new enough to play the backing and record the take natively (engine 2+). */
+export async function hasNativeEngine(): Promise<boolean> {
+  return (await nativeEngineVersion()) >= 2;
+}
+
+/**
+ * Inside an app whose engine owns the mic outright (engine 3+): the page opens no mic capture of
+ * its own there. A second capture beside the engine's (Chrome's, inside the app) can cost the
+ * engine Android's fast exclusive mic path, which is delay straight into the singer's ears.
+ */
+export async function nativeOwnsMic(): Promise<boolean> {
+  return (await nativeEngineVersion()) >= 3;
+}
+
+/** Engine 3+: the phone's audio route, from Android itself. The page can't read device names
+ * without opening the mic, which it no longer does inside the app. */
+export async function nativeAudioRoute(): Promise<AudioRoute | null> {
+  if (!(await nativeOwnsMic())) return null;
+  return NativeAudio.audioRoute().catch(() => null);
+}
+
+// Plugging or pulling headphones reaches the page as the devicechange it already listens for.
+if (typeof window !== "undefined" && hasNativeMonitor()) {
+  nativeOwnsMic().then((owns) => {
+    if (!owns) return;
+    NativeAudio.addListener("routeChange", () => {
+      navigator.mediaDevices?.dispatchEvent(new Event("devicechange"));
+    }).catch(() => {});
+  });
+}
+
+/**
+ * The offset from the page's clock (performance.now, in seconds) to CLOCK_MONOTONIC, the clock the
+ * engine's timestamps are on: the reading with the shortest round trip of a few, its midpoint.
+ */
+export async function monotonicOffset(): Promise<number | null> {
+  let best: { rtt: number; offset: number } | null = null;
+  for (let i = 0; i < 5; i++) {
+    const t0 = performance.now();
+    const { seconds } = await NativeAudio.clock();
+    const t1 = performance.now();
+    const rtt = t1 - t0;
+    if (!best || rtt < best.rtt) best = { rtt, offset: seconds - (t0 + t1) / 2000 };
+  }
+  return best && best.rtt < 40 ? best.offset : null;
+}
+
+/** Sends what the engine got from the phone to the server log (functions/diagnostics.ts). */
+export async function sendAudioDiagnostics(stage: string, extra?: Record<string, unknown>) {
+  try {
+    const info = await NativeAudio.getInfo();
+    console.info("[audio-diag]", stage, info, extra);
+    await reportAudioDiagnostics({ data: { stage, ...info, ...extra } });
+  } catch {
+    // diagnostics only
+  }
 }
 
 /** The take's WAV as a Blob: from the app's local file route, or read through the plugin in

@@ -1,3 +1,5 @@
+import { nativeAudioRoute } from "@/lib/native-audio";
+
 /**
  * Finds connected headphones among the browser's audio devices — used only to *detect* them (to
  * turn the live monitor on, and to warn that Bluetooth adds latency), never to route playback to
@@ -15,6 +17,19 @@
  * this after a getUserMedia() call resolves.
  */
 export async function findHeadphones(): Promise<MediaDeviceInfo | undefined> {
+  // Inside the Android app the page opens no mic of its own (native-audio.ts nativeOwnsMic), so
+  // device names never become readable: Android itself says where the sound goes.
+  const route = await nativeAudioRoute();
+  if (route) {
+    if (!route.headphones) return undefined;
+    const label =
+      route.type === "bluetooth"
+        ? "Bluetooth headset"
+        : route.type === "usb"
+          ? "USB audio"
+          : "Wired headset";
+    return { deviceId: route.type, groupId: "", kind: "audiooutput", label } as MediaDeviceInfo;
+  }
   try {
     const devices = await navigator.mediaDevices.enumerateDevices();
     // "USB audio" only as Android's exact route name — on a desktop, a plain USB microphone

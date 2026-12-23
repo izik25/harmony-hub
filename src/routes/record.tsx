@@ -92,7 +92,15 @@ import {
 } from "@/lib/latency-calibration";
 import { openLiveMonitor, type LiveMonitor } from "@/lib/live-monitor";
 import { outputLatencySeconds } from "@/lib/vocal-chain";
-import { hasNativeEngine, NativeAudio, readNativeTake, type NativeTake } from "@/lib/native-audio";
+import {
+  hasNativeEngine,
+  monotonicOffset,
+  NativeAudio,
+  nativeOwnsMic,
+  readNativeTake,
+  sendAudioDiagnostics,
+  type NativeTake,
+} from "@/lib/native-audio";
 import { measureVocalLead, shiftVocal } from "@/lib/take-sync";
 
 export const Route = createFileRoute("/record")({
@@ -220,8 +228,13 @@ function measureRecordLatency(
 }
 
 /** `active`: the recording mic is open (count-in and take). `monitor`: the live monitor runs — on
- * its own capture, so it can already be on before the take, from the moment the stage opens. */
-function useMicCapture(active: boolean, monitor: boolean) {
+ * its own capture, so it can already be on before the take, from the moment the stage opens.
+ * `nativeMic`: inside the Android app, on a take its engine records (native-audio.ts nativeOwnsMic):
+ * the page opens no mic at all then. A second capture next to the engine's can cost it Android's
+ * fast exclusive mic path, which is delay in the singer's ears. MediaRecorder still gets a track, a
+ * silent one, so the page's take machinery (pauses, cuts, the camera's picture) runs as always;
+ * the vocal comes from the engine. */
+function useMicCapture(active: boolean, monitor: boolean, nativeMic: boolean) {
   const streamRef = useRef<MediaStream | null>(null);
   // Kept so resumeAudio() can wake the monitor from inside a tap — a phone suspends (iOS:
   // "interrupted") a page's AudioContexts while it's backgrounded, and one left suspended stops
@@ -235,9 +248,35 @@ function useMicCapture(active: boolean, monitor: boolean) {
   const [micOpen, setMicOpen] = useState(false);
 
   // The stream MediaRecorder actually records from — nothing else ever touches this track.
+  const silentCtxRef = useRef<AudioContext | null>(null);
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
+
+    if (nativeMic) {
+      // The engine opens the phone's mic itself; Android's permission has to be there first.
+      NativeAudio.ensureMic()
+        .then(({ granted }) => {
+          if (cancelled) return;
+          if (!granted) {
+            toast.error(i18n.t("record.micDenied"));
+            return;
+          }
+          const ctx = new AudioContext({ latencyHint: "playback" });
+          silentCtxRef.current = ctx;
+          ctx.resume().catch(() => {});
+          streamRef.current = ctx.createMediaStreamDestination().stream;
+          setMicOpen(true);
+        })
+        .catch(() => toast.error(i18n.t("record.micDenied")));
+      return () => {
+        cancelled = true;
+        streamRef.current = null;
+        silentCtxRef.current?.close().catch(() => {});
+        silentCtxRef.current = null;
+        setMicOpen(false);
+      };
+    }
 
     navigator.mediaDevices
       .getUserMedia({ audio: MIC_CONSTRAINTS })
@@ -266,7 +305,7 @@ function useMicCapture(active: boolean, monitor: boolean) {
       streamRef.current = null;
       setMicOpen(false);
     };
-  }, [active, restartKey]);
+  }, [active, restartKey, nativeMic]);
 
   // Live monitor ("Hear Yourself") gets its own, fully independent mic capture — a second
   // getUserMedia() call, its own MediaStreamTrack, opened only while monitoring is actually on.
@@ -313,6 +352,7 @@ function useMicCapture(active: boolean, monitor: boolean) {
 
   const resumeAudio = () => {
     monitorRef.current?.resume();
+    silentCtxRef.current?.resume().catch(() => {});
   };
 
   return {
@@ -750,6 +790,14 @@ function RecordPage() {
   const nativeTakeRef = useRef(false);
   // Set when a native call fails mid-take: that take is saved from the browser recording.
   const nativeFailedRef = useRef(false);
+  // The page recorded only silence on this take (the engine owns the mic): no browser fallback.
+  const nativeSilentRef = useRef(false);
+  // A camera take with the engine owning the mic has no voice in its video to line the vocal up
+  // by, so it's lined up by clock: when the video started (performance.now), the page clock's
+  // offset to the engine's (CLOCK_MONOTONIC), and the camera's own delay from capture to recorder.
+  const nativeVideoStartRef = useRef<number | null>(null);
+  const nativeClockOffsetRef = useRef<number | null>(null);
+  const cameraDelayRef = useRef(0);
   // Where the backing resumes after a cut; a plain resume carries on from where it paused.
   const nativeFromRef = useRef<number | null>(null);
   const nativeFinishRef = useRef<Promise<NativeTake | null> | null>(null);
@@ -827,7 +875,22 @@ function RecordPage() {
   // shows — not only once a take starts; off again while a finished take plays back.
   const stageOpen = !!selectedTrack && !pendingTrack && phase !== "finished";
   const monitorLive = monitorOn && (stageOpen || monitorActive);
-  const { stream, resumeAudio, micOpen } = useMicCapture(monitorActive, monitorLive);
+  // A take the app's engine will record: the track's sound is loaded natively and there's no key
+  // change (the engine has no pitch shifter). Same rule startOrResume decides the take by.
+  const nativeEligible =
+    !!nativeBackingUrl &&
+    nativeBackingUrl === selectedTrack?.videoUrl &&
+    !beat &&
+    pitchSemitones === 0;
+  const [nativeOwns, setNativeOwns] = useState(false);
+  useEffect(() => {
+    nativeOwnsMic().then(setNativeOwns);
+  }, []);
+  const { stream, resumeAudio, micOpen } = useMicCapture(
+    monitorActive,
+    monitorLive,
+    nativeOwns && nativeEligible,
+  );
 
   // Remember the monitor preference across visits, same as any other studio setting — but only
   // once someone's actually made a choice. No stored value yet means "first time here," which
@@ -1047,7 +1110,11 @@ function RecordPage() {
       } catch (err) {
         // The browser's own recording of the same take is right here: save that instead.
         console.warn("[native] saving the native take failed; using the browser recording", err);
+        if (nativeSilentRef.current) throw err;
       }
+    } else if (nativeTake && nativeSilentRef.current) {
+      // The page only recorded silence beside the engine: there's nothing else to save.
+      throw new Error("The recording didn't come through. Try the take again.");
     }
     // rawBlob is WAV whenever an audio-only take went through a rewind/cut checkpoint (see
     // audio-splice.ts), a video file for a camera take, and plain WebM otherwise — name it to
@@ -1094,15 +1161,36 @@ function RecordPage() {
     let vocal = await readNativeTake(native);
     let latency = segmentStart - native.heardStartSeconds;
     const filmed = cameraEnabled && rawBlob.type.startsWith("video");
+    let lead: number | null = null;
+    let leadBy = "none";
     if (filmed) {
-      const lead = await measureVocalLead(rawBlob, vocal).catch(() => null);
-      console.info("[native] vocal lead over the video", lead);
-      if (lead != null) {
+      // The video's own sound is the voice unless the engine owned the mic; then it's silent and
+      // the clock lines them up instead.
+      if (!nativeSilentRef.current) {
+        lead = await measureVocalLead(rawBlob, vocal).catch(() => null);
+        if (lead != null) leadBy = "voice";
+      }
+      const offset = nativeClockOffsetRef.current;
+      const videoStart = nativeVideoStartRef.current;
+      if (lead == null && offset != null && videoStart != null && native.startMonotonicSeconds) {
+        const videoCapture = videoStart / 1000 + offset - cameraDelayRef.current;
+        lead = videoCapture - native.startMonotonicSeconds;
+        leadBy = "clock";
+      }
+      if (lead != null && Math.abs(lead) < 2) {
         vocal = await shiftVocal(vocal, lead);
         latency -= lead;
       }
     }
-    console.info("[native] take", { ...native, recordLatency: latency });
+    void sendAudioDiagnostics("take", {
+      takeLatencyMs: Math.round(native.latencySeconds * 1000),
+      recordLatencyMs: Math.round(latency * 1000),
+      videoLeadMs: lead == null ? null : Math.round(lead * 1000),
+      leadBy,
+      cameraDelayMs: Math.round(cameraDelayRef.current * 1000),
+      droppedFrames: native.droppedFrames,
+      silentPage: nativeSilentRef.current,
+    });
     const rawExt = rawBlob.type.includes("mp4") ? "mp4" : "webm";
     const [vocalUp, videoUp, beatUrl] = await Promise.all([
       smartUploadMedia(vocal, `recording-raw-${Date.now()}.wav`),
@@ -1136,6 +1224,9 @@ function RecordPage() {
       // Studio needs the whole backing track first thing; start pulling it now, alongside the
       // upload, instead of after Studio opens.
       if (selectedTrack?.videoUrl && !beat) prefetchMedia(selectedTrack.videoUrl);
+      if (nativeSilentRef.current && (nativeFailedRef.current || !nativeFinishRef.current)) {
+        throw new Error("The recording didn't come through. Try the take again.");
+      }
       return saveTakeDraft(rawBlob, nativeFailedRef.current ? null : nativeFinishRef.current);
     },
     onSuccess: (draft) => navigate({ to: "/studio", search: { draftId: draft.id } }),
@@ -1291,9 +1382,35 @@ function RecordPage() {
           },
         );
       };
+      const startedAt = performance.now();
       recorder.start();
       mediaRecorderRef.current = recorder;
       spliceRef.current = splice;
+      if (nativeTakeRef.current && fresh) {
+        nativeVideoStartRef.current = startedAt;
+        nativeClockOffsetRef.current = null;
+        monotonicOffset()
+          .then((offset) => {
+            nativeClockOffsetRef.current = offset;
+          })
+          .catch(() => {});
+        const cam = camVideoRef.current as
+          | (HTMLVideoElement & {
+              requestVideoFrameCallback?: (
+                cb: (
+                  now: number,
+                  meta: { captureTime?: number; presentationTime?: number },
+                ) => void,
+              ) => number;
+            })
+          | null;
+        cameraDelayRef.current = 0;
+        cam?.requestVideoFrameCallback?.((now, meta) => {
+          if (meta.captureTime == null) return;
+          const delay = ((meta.presentationTime ?? now) - meta.captureTime) / 1000;
+          cameraDelayRef.current = Math.min(0.2, Math.max(0, delay));
+        });
+      }
       if (nativeTakeRef.current) {
         // A fresh take starts the song at the chosen start, a cut at the cut, a resume where the
         // backing paused.
@@ -1306,6 +1423,8 @@ function RecordPage() {
           console.warn("[native] take segment not started", err);
           nativeFailedRef.current = true;
           if (videoRef.current) videoRef.current.muted = false;
+          // Nothing else is recording the voice on this take.
+          if (nativeSilentRef.current) toast.error(i18n.t("record.micDenied"));
         });
       }
     };
@@ -1331,11 +1450,8 @@ function RecordPage() {
     if (fresh) {
       setSeconds(0);
       baseBlobRef.current = null; // a genuinely fresh take, not a continue-after-checkpoint
-      nativeTakeRef.current =
-        !!nativeBackingUrl &&
-        nativeBackingUrl === selectedTrack?.videoUrl &&
-        !beat &&
-        pitchSemitones === 0;
+      nativeTakeRef.current = nativeEligible;
+      nativeSilentRef.current = nativeOwns && nativeEligible;
       nativeFailedRef.current = false;
       nativeFromRef.current = null;
       nativeFinishRef.current = null;
@@ -1603,6 +1719,11 @@ function RecordPage() {
     // Written out now, before discardTake clears the engine's take.
     const nativeTake =
       nativeTakeRef.current && !nativeFailedRef.current ? finishNativeTake() : null;
+    // Only silence was recorded by the page: without the engine's take there's nothing to keep.
+    if (nativeSilentRef.current && !nativeTake) {
+      kept.delete(take);
+      return;
+    }
     // No longer the stage's take: a checkpoint still in flight lands in `kept` from here on.
     takeRef.current += 1;
     // Checkpoints already queued for this take; nothing joins the queue for it after this.

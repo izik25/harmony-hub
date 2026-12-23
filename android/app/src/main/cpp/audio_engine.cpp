@@ -21,7 +21,6 @@
 #include <jni.h>
 #include <android/log.h>
 #include <oboe/Oboe.h>
-#include <oboe/FullDuplexStream.h>
 
 #include <algorithm>
 #include <atomic>
@@ -33,6 +32,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <time.h>
 #include <vector>
 
 #define LOG_TAG "AudioEngine"
@@ -101,13 +101,47 @@ struct SegmentStart {
     double backingSeconds = 0;
     int sampleRate = 48000;
     int generation = 0;       // stream generation (bumped on every reopen)
+    double callbackSeconds = 0;  // CLOCK_MONOTONIC time of the callback that started it
 };
 
 class Engine;
 Engine *gEngine = nullptr;
 
-class Engine : public oboe::FullDuplexStream, public oboe::AudioStreamErrorCallback {
+// The mic frames waiting to go to the headphones. The callback reads every mic frame that has
+// arrived and the headphones always get the oldest of them, but anything beyond one callback's
+// worth plus a small cushion is dropped: a backlog (from start-up, a late callback, a hiccup)
+// can never settle in as permanent delay the way it did inside Chrome's audio pipeline.
+class MonitorQueue {
 public:
+    static constexpr int kSize = 1 << 14;
+    void push(const float *v, int n) {
+        for (int i = 0; i < n; i++) mBuf[(mWrite + i) & (kSize - 1)] = v[i];
+        mWrite += n;
+        if (mWrite - mRead > kSize) mRead = mWrite - kSize;
+    }
+    int size() const { return static_cast<int>(mWrite - mRead); }
+    // Drops the oldest frames down to `keep`. Returns how many went.
+    int trimTo(int keep) {
+        const int drop = size() - keep;
+        if (drop <= 0) return 0;
+        mRead += drop;
+        return drop;
+    }
+    float pop() { return mWrite > mRead ? mBuf[(mRead++) & (kSize - 1)] : 0.0f; }
+    void clear() { mRead = mWrite; }
+
+private:
+    float mBuf[kSize] = {};
+    int64_t mWrite = 0;
+    int64_t mRead = 0;
+};
+
+class Engine : public oboe::AudioStreamDataCallback, public oboe::AudioStreamErrorCallback {
+public:
+    // -- Streams, set while the callback isn't running.
+    oboe::AudioStream *input = nullptr;
+    oboe::AudioStream *output = nullptr;
+
     // -- Settings read by the callback.
     std::atomic<bool> monitorOn{false};
     std::atomic<float> monitorGain{0.28f};
@@ -125,21 +159,58 @@ public:
     std::atomic<double> positionSeconds{0};
     std::atomic<int> generation{0};
     std::atomic<int64_t> droppedFrames{0};
+    std::atomic<int64_t> monitorDropped{0};
+    std::atomic<int64_t> monitorStarved{0};
+    std::atomic<int> outputBursts{1};
+    // A pair (mic frame index, output frame index) the monitor just joined: the mic frame that
+    // went out as that output frame. Both stream timestamps turn it into the real mic-to-ears
+    // delay (monitorLatencyLocked).
+    std::atomic<int64_t> monPairIn{-1};
+    std::atomic<int64_t> monPairOut{-1};
     SegmentStart segStart;  // written by the callback before `recording` goes true
     std::atomic<bool> segStarted{false};
+    std::atomic<bool> inputLost{false};
 
     Fifo fifo;
 
-    oboe::DataCallbackResult onBothStreamsReady(const void *inputData, int numInputFrames,
-                                                void *outputData, int numOutputFrames) override {
-        auto *in = static_cast<const float *>(inputData);
-        auto *out = static_cast<float *>(outputData);
-        auto *input = getInputStream();
-        auto *output = getOutputStream();
-        const int inCh = input->getChannelCount();
+    static void reopenSoon();
+
+    void resetForStart() {
+        inputLost.store(false);
+        mQueue.clear();
+        mLastXRuns = -1;
+        mInBuf.assign(static_cast<size_t>(input->getBufferCapacityInFrames()) *
+                          std::max(1, input->getChannelCount()) + 4096,
+                      0.0f);
+        mMono.assign(mInBuf.size(), 0.0f);
+    }
+
+    oboe::DataCallbackResult onAudioReady(oboe::AudioStream *, void *audioData,
+                                          int32_t numFrames) override {
+        auto *out = static_cast<float *>(audioData);
+        const int inCh = std::max(1, input->getChannelCount());
         const int outCh = output->getChannelCount();
         const int rate = output->getSampleRate();
         Backing *b = backing.load(std::memory_order_acquire);
+
+        // Every mic frame that has arrived since the last pass, without waiting for any.
+        const int64_t inBefore = input->getFramesRead();
+        int got = 0;
+        const int capFrames = static_cast<int>(mInBuf.size() / inCh);
+        for (;;) {
+            auto r = input->read(mInBuf.data() + got * inCh, capFrames - got, 0);
+            if (!r) {
+                // The mic is read without a callback of its own, so a disconnect only shows here.
+                if (r.error() == oboe::Result::ErrorDisconnected && !inputLost.exchange(true)) {
+                    reopenSoon();
+                }
+                break;
+            }
+            if (r.value() <= 0) break;
+            got += r.value();
+            if (got >= capFrames) break;
+        }
+        for (int i = 0; i < got; i++) mMono[i] = mInBuf[i * inCh];
 
         if (cmdStop.exchange(false)) {
             playing.store(false);
@@ -148,36 +219,44 @@ public:
         if (cmdStart.exchange(false)) {
             const double from = cmdFrom.load();
             if (!std::isnan(from) && b) mSrcPos = std::max(0.0, from) * b->rate;
-            segStart.inputFrame = input->getFramesRead() - numInputFrames;
+            segStart.inputFrame = inBefore;
             segStart.outputFrame = output->getFramesWritten();
             segStart.backingSeconds = b ? mSrcPos / b->rate : (std::isnan(from) ? 0 : from);
             segStart.sampleRate = rate;
             segStart.generation = generation.load();
+            segStart.callbackSeconds = monotonicSeconds();
             segStarted.store(true, std::memory_order_release);
             playing.store(true);
             recording.store(true);
         }
 
-        // The take: this callback's mic frames, mono.
-        if (recording.load(std::memory_order_relaxed) && numInputFrames > 0) {
-            float mono[1024];
-            int done = 0;
-            while (done < numInputFrames) {
-                const int n = std::min(1024, numInputFrames - done);
-                for (int i = 0; i < n; i++) mono[i] = in[(done + i) * inCh];
-                if (!fifo.push(mono, n)) droppedFrames.fetch_add(n);
-                done += n;
-            }
+        // The take gets every mic frame, in order: nothing dropped from the recording.
+        if (recording.load(std::memory_order_relaxed) && got > 0) {
+            if (!fifo.push(mMono.data(), got)) droppedFrames.fetch_add(got);
         }
 
-        // Backing, linearly resampled from its own rate to the stream's.
+        // The ears get the newest: at most this pass plus a small cushion stays queued.
+        mQueue.push(mMono.data(), got);
+        const int cushion = std::max(16, numFrames / 4);
+        const int dropped = mQueue.trimTo(numFrames + cushion);
+        if (dropped > 0 && mLastXRuns >= 0) monitorDropped.fetch_add(dropped);
+        const int queued = mQueue.size();
+        if (queued > 0) {
+            monPairIn.store(input->getFramesRead() - queued, std::memory_order_relaxed);
+            monPairOut.store(output->getFramesWritten(), std::memory_order_relaxed);
+        }
+        if (queued < numFrames && mLastXRuns >= 0) monitorStarved.fetch_add(1);
+
         const bool play = playing.load(std::memory_order_relaxed) && b;
         const float bg = backingGain.load(std::memory_order_relaxed);
         const double step = b ? static_cast<double>(b->rate) / rate : 1.0;
         const int64_t total = b ? b->frames() : 0;
         const bool mon = monitorOn.load(std::memory_order_relaxed);
         const float mg = monitorGain.load(std::memory_order_relaxed);
-        for (int i = 0; i < numOutputFrames; i++) {
+        // Frames the queue is short this pass go out as silence at the start, so the voice that
+        // is there lines up with the end of the buffer, as late as it can't be helped and no later.
+        const int lead = std::max(0, numFrames - queued);
+        for (int i = 0; i < numFrames; i++) {
             float l = 0, r = 0;
             if (play) {
                 const int64_t i0 = static_cast<int64_t>(mSrcPos);
@@ -189,10 +268,11 @@ public:
                 }
                 mSrcPos += step;
             }
-            if (mon && i < numInputFrames) {
-                const float v = softLimit(in[i * inCh] * mg);
-                l += v;
-                r += v;
+            const float v = i >= lead ? mQueue.pop() : 0.0f;
+            if (mon) {
+                const float m = softLimit(v * mg);
+                l += m;
+                r += m;
             }
             if (outCh >= 2) {
                 out[i * outCh] = l;
@@ -203,6 +283,21 @@ public:
             }
         }
         if (b) positionSeconds.store(mSrcPos / b->rate, std::memory_order_relaxed);
+
+        // The output buffer starts at one burst, the least the phone can be fed, and only grows
+        // a burst at a time when the phone actually runs dry (an underrun), up to four.
+        auto x = output->getXRunCount();
+        if (x) {
+            if (mLastXRuns >= 0 && x.value() > mLastXRuns) {
+                const int bursts = std::min(4, outputBursts.load() + 1);
+                if (output->setBufferSizeInFrames(output->getFramesPerBurst() * bursts)) {
+                    outputBursts.store(bursts);
+                }
+            }
+            mLastXRuns = x.value();
+        } else if (mLastXRuns < 0) {
+            mLastXRuns = 0;
+        }
         return oboe::DataCallbackResult::Continue;
     }
 
@@ -210,17 +305,23 @@ public:
     // new route, off the callback thread as Oboe requires.
     void onErrorAfterClose(oboe::AudioStream *, oboe::Result error) override;
 
-    double sourcePositionSeconds() const {
-        Backing *b = backing.load();
-        return b ? mSrcPos / b->rate : 0;
-    }
     void setSourcePosition(double seconds) {
         Backing *b = backing.load();
         if (b) mSrcPos = seconds * b->rate;
     }
 
+    static double monotonicSeconds() {
+        timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return ts.tv_sec + ts.tv_nsec / 1e9;
+    }
+
 private:
     double mSrcPos = 0;  // backing position in its own frames; the callback owns it while playing
+    MonitorQueue mQueue;
+    std::vector<float> mInBuf;
+    std::vector<float> mMono;
+    int32_t mLastXRuns = -1;
 };
 
 std::mutex gLock;  // streams, backing swaps, take
@@ -228,6 +329,7 @@ std::shared_ptr<Engine> gEngineHolder;
 std::shared_ptr<oboe::AudioStream> gInput;
 std::shared_ptr<oboe::AudioStream> gOutput;
 bool gWantMonitor = false;
+int gInputDeviceId = 0;              // the phone's own mic (NativeMonitorPlugin picks it); 0 = default
 std::unique_ptr<Backing> gBacking;   // owned here, published to the callback through Engine::backing
 std::unique_ptr<Backing> gLoading;   // being decoded
 int64_t gLoadingSkip = 0;            // leading frames still to drop (negative first timestamp)
@@ -244,6 +346,7 @@ std::vector<int16_t> gTake;
 int gTakeRate = 0;
 double gHeardStart = NAN;   // song second the take's first sample lines up with
 double gFirstLatency = NAN;
+double gTakeStartMono = NAN;  // CLOCK_MONOTONIC second the take's first sample was captured
 
 Engine &engine() {
     if (!gEngineHolder) {
@@ -274,15 +377,34 @@ void stopWriter() {
 }
 
 void closeLocked() {
-    Engine &e = engine();
-    e.stop();
+    if (gOutput) gOutput->stop();
+    if (gInput) gInput->stop();
     if (gInput) gInput->close();
     if (gOutput) gOutput->close();
     gInput.reset();
     gOutput.reset();
+    Engine &e = engine();
+    e.input = nullptr;
+    e.output = nullptr;
 }
 
 bool isOpenLocked() { return gInput && gOutput; }
+
+bool openInputLocked(int sampleRate, int deviceId, oboe::InputPreset preset) {
+    oboe::AudioStreamBuilder in;
+    in.setDirection(oboe::Direction::Input)
+        ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
+        ->setSharingMode(oboe::SharingMode::Exclusive)
+        ->setFormat(oboe::AudioFormat::Float)
+        ->setChannelCount(oboe::ChannelCount::Mono)
+        ->setSampleRate(sampleRate)
+        ->setFormatConversionAllowed(true)
+        ->setChannelConversionAllowed(true)
+        ->setInputPreset(preset)
+        ->setDeviceId(deviceId)
+        ->setErrorCallback(gEngineHolder);
+    return in.openStream(gInput) == oboe::Result::OK;
+}
 
 bool openLocked() {
     closeLocked();
@@ -306,48 +428,44 @@ bool openLocked() {
         return false;
     }
 
-    oboe::AudioStreamBuilder in;
-    in.setDirection(oboe::Direction::Input)
-        ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-        ->setSharingMode(oboe::SharingMode::Exclusive)
-        ->setFormat(oboe::AudioFormat::Float)
-        ->setChannelCount(oboe::ChannelCount::Mono)
-        ->setSampleRate(gOutput->getSampleRate())
-        ->setFormatConversionAllowed(true)
-        ->setChannelConversionAllowed(true)
-        ->setInputPreset(oboe::InputPreset::VoicePerformance)
-        ->setBufferCapacityInFrames(gOutput->getFramesPerBurst() * 4)
-        ->setErrorCallback(self);
-    r = in.openStream(gInput);
-    if (r != oboe::Result::OK) {
-        // Older phones without VoicePerformance: the plain unprocessed source.
-        in.setInputPreset(oboe::InputPreset::Unprocessed);
-        r = in.openStream(gInput);
-    }
-    if (r != oboe::Result::OK) {
-        LOGW("input open failed: %s", oboe::convertToText(r));
+    // The phone's own mic first: a USB-C or Bluetooth headset's mic runs through a much slower
+    // path than the built-in one. VoicePerformance is Android's source for live monitoring (low
+    // latency, no echo canceller, noise suppressor or AGC); older phones fall back to Unprocessed.
+    const int rate = gOutput->getSampleRate();
+    bool ok = openInputLocked(rate, gInputDeviceId, oboe::InputPreset::VoicePerformance) ||
+              openInputLocked(rate, gInputDeviceId, oboe::InputPreset::Unprocessed) ||
+              openInputLocked(rate, 0, oboe::InputPreset::VoicePerformance) ||
+              openInputLocked(rate, 0, oboe::InputPreset::Unprocessed);
+    if (!ok) {
+        LOGW("input open failed");
         gInput.reset();
         closeLocked();
         return false;
     }
 
-    // The output's buffer as small as it goes: two bursts, the floor AAudio recommends.
-    gOutput->setBufferSizeInFrames(gOutput->getFramesPerBurst() * 2);
-
+    e.input = gInput.get();
+    e.output = gOutput.get();
+    e.outputBursts.store(1);
+    gOutput->setBufferSizeInFrames(gOutput->getFramesPerBurst());
+    e.resetForStart();
     e.generation.fetch_add(1);
-    e.setSharedInputStream(gInput);
-    e.setSharedOutputStream(gOutput);
-    r = e.start();
+    e.monitorDropped.store(0);
+    e.monitorStarved.store(0);
+
+    r = gInput->requestStart();
+    if (r == oboe::Result::OK) r = gOutput->requestStart();
     if (r != oboe::Result::OK) {
         LOGW("start failed: %s", oboe::convertToText(r));
         closeLocked();
         return false;
     }
     startWriter();
-    LOGI("running: %d Hz, burst %d, in %s, out %s", gOutput->getSampleRate(),
+    LOGI("running: %d Hz, burst %d, in %s mmap=%d, out %s mmap=%d", rate,
          gOutput->getFramesPerBurst(),
          gInput->getSharingMode() == oboe::SharingMode::Exclusive ? "exclusive" : "shared",
-         gOutput->getSharingMode() == oboe::SharingMode::Exclusive ? "exclusive" : "shared");
+         oboe::OboeExtensions::isMMapUsed(gInput.get()),
+         gOutput->getSharingMode() == oboe::SharingMode::Exclusive ? "exclusive" : "shared",
+         oboe::OboeExtensions::isMMapUsed(gOutput.get()));
     return true;
 }
 
@@ -363,13 +481,16 @@ bool refreshLocked() {
     return true;
 }
 
-void Engine::onErrorAfterClose(oboe::AudioStream *, oboe::Result error) {
-    LOGI("stream closed: %s", oboe::convertToText(error));
-    if (error != oboe::Result::ErrorDisconnected) return;
+void Engine::reopenSoon() {
     std::thread([] {
         std::lock_guard<std::mutex> lock(gLock);
         if (neededLocked()) openLocked();
     }).detach();
+}
+
+void Engine::onErrorAfterClose(oboe::AudioStream *, oboe::Result error) {
+    LOGI("stream closed: %s", oboe::convertToText(error));
+    if (error == oboe::Result::ErrorDisconnected) reopenSoon();
 }
 
 double streamLatencyMs(const std::shared_ptr<oboe::AudioStream> &s) {
@@ -384,8 +505,12 @@ double streamLatencyMs(const std::shared_ptr<oboe::AudioStream> &s) {
  * From the streams' timestamps (capture time at the mic, presentation time at the output), which
  * are linear in frames, so they can be read any time after the segment started.
  */
-double segmentLatencyLocked(const SegmentStart &s) {
+double segmentLatencyLocked(const SegmentStart &s, double *captureMono) {
     Engine &e = engine();
+    if (captureMono) {
+        const double inMs = streamLatencyMs(gInput);
+        *captureMono = s.callbackSeconds - (inMs > 0 ? inMs / 1000.0 : 0);
+    }
     if (gInput && gOutput && s.generation == e.generation.load()) {
         auto ti = gInput->getTimestamp(CLOCK_MONOTONIC);
         auto to = gOutput->getTimestamp(CLOCK_MONOTONIC);
@@ -397,7 +522,10 @@ double segmentLatencyLocked(const SegmentStart &s) {
             const double tOut = to.value().timestamp / 1e9 +
                                 static_cast<double>(s.outputFrame - to.value().position) / outRate;
             const double l = tOut - tIn;
-            if (l > -0.05 && l < 1.5) return l;
+            if (l > -0.05 && l < 1.5) {
+                if (captureMono) *captureMono = tIn;
+                return l;
+            }
             LOGW("timestamp latency out of range: %.4f", l);
         }
     }
@@ -409,6 +537,22 @@ double segmentLatencyLocked(const SegmentStart &s) {
                static_cast<double>(gOutput->getSampleRate());
     }
     return 0;
+}
+
+/** The real mic-to-ears delay of the monitor right now, from the pair the callback last joined
+ * and both streams' timestamps. -1 when the phone gives no timestamps. */
+double monitorLatencyLocked() {
+    Engine &e = engine();
+    const int64_t fi = e.monPairIn.load(), fo = e.monPairOut.load();
+    if (!gInput || !gOutput || fi < 0 || fo < 0) return -1;
+    auto ti = gInput->getTimestamp(CLOCK_MONOTONIC);
+    auto to = gOutput->getTimestamp(CLOCK_MONOTONIC);
+    if (!ti || !to) return -1;
+    const double tIn = ti.value().timestamp / 1e9 +
+                       static_cast<double>(fi - ti.value().position) / gInput->getSampleRate();
+    const double tOut = to.value().timestamp / 1e9 +
+                        static_cast<double>(fo - to.value().position) / gOutput->getSampleRate();
+    return tOut - tIn;
 }
 
 std::vector<int16_t> resampleLinear(const std::vector<int16_t> &src, int from, int to) {
@@ -447,7 +591,8 @@ double stopSegmentLocked(double *segmentSeconds) {
     }
     if (!e.segStarted.exchange(false)) return NAN;
     const SegmentStart s = e.segStart;
-    const double latency = segmentLatencyLocked(s);
+    double captureMono = NAN;
+    const double latency = segmentLatencyLocked(s, &captureMono);
     if (segmentSeconds) *segmentSeconds = seg.size() / static_cast<double>(s.sampleRate);
 
     if (gTake.empty() || std::isnan(gHeardStart)) {
@@ -455,6 +600,7 @@ double stopSegmentLocked(double *segmentSeconds) {
         gTakeRate = s.sampleRate;
         gHeardStart = s.backingSeconds - latency;
         gFirstLatency = latency;
+        gTakeStartMono = captureMono;
     } else {
         if (s.sampleRate != gTakeRate) seg = resampleLinear(seg, s.sampleRate, gTakeRate);
         // Where this segment's first sample belongs on the take's timeline, against where the take
@@ -480,6 +626,7 @@ void discardTakeLocked() {
     gTake.shrink_to_fit();
     gHeardStart = NAN;
     gFirstLatency = NAN;
+    gTakeStartMono = NAN;
 }
 
 void putLe16(FILE *f, uint16_t v) { fwrite(&v, 2, 1, f); }
@@ -523,16 +670,46 @@ JNIEXPORT jboolean JNICALL JNI_FN(nativeMonitor)(JNIEnv *, jclass, jboolean on, 
     return refreshLocked() ? JNI_TRUE : JNI_FALSE;
 }
 
-// [input ms, output ms, sample rate, input exclusive (1/0), output exclusive (1/0)]; -1 = unknown.
+// What the phone actually gave the engine, for diagnosing delay (see NativeMonitorPlugin.info for
+// the field names). -1 = unknown or no stream.
 JNIEXPORT jdoubleArray JNICALL JNI_FN(nativeInfo)(JNIEnv *env, jclass) {
     std::lock_guard<std::mutex> lock(gLock);
-    double v[5] = {streamLatencyMs(gInput), streamLatencyMs(gOutput),
-                   gOutput ? (double) gOutput->getSampleRate() : -1,
-                   gInput ? (gInput->getSharingMode() == oboe::SharingMode::Exclusive ? 1.0 : 0.0) : -1,
-                   gOutput ? (gOutput->getSharingMode() == oboe::SharingMode::Exclusive ? 1.0 : 0.0) : -1};
-    jdoubleArray arr = env->NewDoubleArray(5);
-    env->SetDoubleArrayRegion(arr, 0, 5, v);
+    Engine &e = engine();
+    const bool open = isOpenLocked();
+    auto xr = open ? gOutput->getXRunCount() : oboe::ResultWithValue<int32_t>(oboe::Result::ErrorNull);
+    double v[20] = {
+        streamLatencyMs(gInput),
+        streamLatencyMs(gOutput),
+        open ? (double) gOutput->getSampleRate() : -1,
+        open ? (gInput->getSharingMode() == oboe::SharingMode::Exclusive ? 1.0 : 0.0) : -1,
+        open ? (gOutput->getSharingMode() == oboe::SharingMode::Exclusive ? 1.0 : 0.0) : -1,
+        open ? (oboe::OboeExtensions::isMMapUsed(gInput.get()) ? 1.0 : 0.0) : -1,
+        open ? (oboe::OboeExtensions::isMMapUsed(gOutput.get()) ? 1.0 : 0.0) : -1,
+        open ? (gInput->getPerformanceMode() == oboe::PerformanceMode::LowLatency ? 1.0 : 0.0) : -1,
+        open ? (gOutput->getPerformanceMode() == oboe::PerformanceMode::LowLatency ? 1.0 : 0.0) : -1,
+        open ? (double) gOutput->getFramesPerBurst() : -1,
+        open ? (double) gOutput->getBufferSizeInFrames() : -1,
+        open ? (double) gInput->getDeviceId() : -1,
+        open ? (double) gOutput->getDeviceId() : -1,
+        open ? monitorLatencyLocked() * 1000.0 : -1,
+        xr ? (double) xr.value() : -1,
+        (double) e.monitorDropped.load(),
+        (double) e.monitorStarved.load(),
+        open ? (double) static_cast<int>(gInput->getInputPreset()) : -1,
+        open ? (double) gInput->getFramesPerBurst() : -1,
+        (double) e.outputBursts.load(),
+    };
+    jdoubleArray arr = env->NewDoubleArray(20);
+    env->SetDoubleArrayRegion(arr, 0, 20, v);
     return arr;
+}
+
+// The phone's built-in mic, picked by the plugin; takes effect from the next stream open.
+JNIEXPORT void JNICALL JNI_FN(nativeSetInputDevice)(JNIEnv *, jclass, jint deviceId) {
+    std::lock_guard<std::mutex> lock(gLock);
+    if (gInputDeviceId == deviceId) return;
+    gInputDeviceId = deviceId;
+    if (isOpenLocked() && !engine().recording.load()) openLocked();
 }
 
 // ---- Backing ------------------------------------------------------------------------------------
@@ -688,7 +865,7 @@ JNIEXPORT void JNICALL JNI_FN(nativeTakeDiscard)(JNIEnv *, jclass) {
 
 // Ends any running segment and writes the take as a 16-bit mono WAV. Returns
 // [seconds, heard start (song second of sample 0), first segment's latency, sample rate, dropped
-// frames], or null when there's no take.
+// frames, CLOCK_MONOTONIC second sample 0 was captured], or null when there's no take.
 JNIEXPORT jdoubleArray JNICALL JNI_FN(nativeTakeWrite)(JNIEnv *env, jclass, jstring jpath) {
     std::lock_guard<std::mutex> lock(gLock);
     Engine &e = engine();
@@ -698,10 +875,11 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(nativeTakeWrite)(JNIEnv *env, jclass, jstr
     const std::string path(cpath);
     env->ReleaseStringUTFChars(jpath, cpath);
     if (!writeWav(path, gTake, gTakeRate)) return nullptr;
-    double v[5] = {gTake.size() / static_cast<double>(gTakeRate), gHeardStart, gFirstLatency,
-                   static_cast<double>(gTakeRate), static_cast<double>(e.droppedFrames.load())};
-    jdoubleArray arr = env->NewDoubleArray(5);
-    env->SetDoubleArrayRegion(arr, 0, 5, v);
+    double v[6] = {gTake.size() / static_cast<double>(gTakeRate), gHeardStart, gFirstLatency,
+                   static_cast<double>(gTakeRate), static_cast<double>(e.droppedFrames.load()),
+                   gTakeStartMono};
+    jdoubleArray arr = env->NewDoubleArray(6);
+    env->SetDoubleArrayRegion(arr, 0, 6, v);
     return arr;
 }
 
