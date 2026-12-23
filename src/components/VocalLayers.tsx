@@ -23,7 +23,6 @@ import { smartUploadMedia } from "@/lib/blob-upload";
 import { fetchMedia } from "@/lib/media-cache";
 import { MIC_CONSTRAINTS, startLayerCapture, type LayerCapture } from "@/lib/layer-capture";
 import { startLiveMonitor, type LiveMonitor } from "@/lib/live-monitor";
-import { liveTuningFromMap, type LiveTuning } from "@/lib/live-voice-fx";
 import { findHeadphones } from "@/lib/audio-output";
 import {
   alignToLead,
@@ -49,13 +48,12 @@ import {
   type RenderLayer,
   type VocalChain,
 } from "@/lib/vocal-chain";
-import { analyzePitchOffThread, type ScaleMap } from "@/lib/pitch-correct";
+import type { ScaleMap } from "@/lib/pitch-correct";
 import { audioBufferToWavBlob } from "@/lib/wav-encoder";
 import { translateServerError } from "@/lib/i18n";
 import { ScrollSafeRange } from "@/components/ScrollSafeRange";
 import { Segmented } from "@/components/Segmented";
 import { LogoPulse } from "@/components/LogoPulse";
-import { LiveFxPicker, useLiveFxPreference } from "@/components/LiveFxPicker";
 import { LyricsPrompter } from "@/components/LyricsPad";
 import type { Lyrics } from "@/lib/lyrics";
 
@@ -292,21 +290,14 @@ export function useVocalLayers({
       });
   };
 
-  // Hearing yourself while a layer records, through the same live monitor and voice effects as the
-  // record page (live-monitor.ts) — only with headphones, where it can't feed back, and not when
+  // Hearing yourself while a layer records, through the same live monitor as the record page
+  // (live-monitor.ts: the raw mic, nothing processed live) — only with headphones, where it can't feed back, and not when
   // the singer switched monitoring off there (the same stored choice).
-  const [liveFx, setLiveFx] = useLiveFxPreference();
   const [headphones, setHeadphones] = useState(false);
   const [monitorAllowed, setMonitorAllowed] = useState(true);
   useEffect(() => {
     setMonitorAllowed(localStorage.getItem("hh:monitorEnabled") !== "0");
   }, []);
-  const chooseLiveFx = (id: Parameters<typeof setLiveFx>[0]) => {
-    setLiveFx(id);
-    // Picking how your voice sounds means wanting to hear it.
-    localStorage.setItem("hh:monitorEnabled", "1");
-    setMonitorAllowed(true);
-  };
   // Device names only show once the mic's been allowed, so this looks again when a recording has
   // the mic open.
   const micOpen = phase === "recording";
@@ -324,47 +315,13 @@ export function useVocalLayers({
     };
   }, [micOpen]);
 
-  // The key the take was actually sung in relative to the playback's notes (a key change while
-  // recording moves them) — measured once per draft from the lead, in the background, the same
-  // fit Studio's own tuning uses. Until it's known the live tune aims at every semitone.
-  const keyFitRef = useRef<{ draftId: string; shift: number | null } | null>(null);
-  useEffect(() => {
-    if (!ready || !headphones || !draftId || !scaleMap || keyFitRef.current?.draftId === draftId) {
-      return;
-    }
-    const lead = chainRef.current?.player.buffer.get();
-    if (!lead) return;
-    const fit = { draftId, shift: null as number | null };
-    keyFitRef.current = fit;
-    analyzePitchOffThread(lead, scaleMap, referenceA4)
-      .then((profile) => {
-        fit.shift = profile.scaleFit ? profile.scaleFit.shift : null;
-      })
-      .catch(() => {});
-  }, [ready, headphones, draftId, scaleMap, referenceA4, chainRef]);
-
   const monitorOn = (phase === "arming" || phase === "recording") && headphones && monitorAllowed;
   const monitorRef = useRef<LiveMonitor | null>(null);
-  const liveFxRef = useRef(liveFx);
-  liveFxRef.current = liveFx;
-  const phaseNowRef = useRef(phase);
-  phaseNowRef.current = phase;
   useEffect(() => {
     if (!monitorOn) return;
     let cancelled = false;
     let stream: MediaStream | undefined;
     let handle: LiveMonitor | undefined;
-    let last = "";
-    const tuningNow = (): LiveTuning => ({
-      ...liveTuningFromMap(
-        scaleRef.current.scaleMap,
-        transportRef.current.position(),
-        keyFitRef.current?.shift ?? null,
-        scaleRef.current.referenceA4,
-      ),
-      // Pitch correction only while the song plays under the layer (see LiveTuning).
-      idle: phaseNowRef.current !== "recording",
-    });
     (async () => {
       const s = await navigator.mediaDevices.getUserMedia({ audio: MIC_CONSTRAINTS });
       if (cancelled) {
@@ -372,28 +329,17 @@ export function useVocalLayers({
         return;
       }
       stream = s;
-      handle = startLiveMonitor(s, { fx: liveFxRef.current, tuning: tuningNow() });
+      handle = startLiveMonitor(s);
       monitorRef.current = handle;
       handle.resume();
     })().catch(() => {}); // the monitor is optional: the layer records either way
-    const id = window.setInterval(() => {
-      const tuning = tuningNow();
-      const key = `${tuning.a4}|${tuning.idle}|${tuning.pcs?.join() ?? "all"}`;
-      if (key === last) return;
-      last = key;
-      handle?.setTuning(tuning);
-    }, 400);
     return () => {
       cancelled = true;
-      window.clearInterval(id);
       if (monitorRef.current === handle) monitorRef.current = null;
       handle?.dispose();
       stream?.getTracks().forEach((track) => track.stop());
     };
   }, [monitorOn]);
-  useEffect(() => {
-    monitorRef.current?.setFx(liveFx);
-  }, [liveFx]);
 
   const startRecording = async (kind: LayerKind) => {
     if (phase !== "idle" || !ready || layers.length >= MAX_LAYERS) return;
@@ -586,8 +532,6 @@ export function useVocalLayers({
     deleteLayer,
     renderLayers,
     headphones,
-    liveFx,
-    chooseLiveFx,
   };
 }
 
@@ -849,19 +793,7 @@ export function VocalLayersPanel({
                 <p className="mt-2 min-h-[2.5rem] text-xs leading-relaxed text-muted-foreground">
                   {t(KIND_HINT[kind])}
                 </p>
-                {state.headphones ? (
-                  <div className="mt-2 flex flex-col gap-2">
-                    <p className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                      <Headphones className="h-3.5 w-3.5 shrink-0 text-brand-teal" />
-                      {t("liveFx.label")}
-                    </p>
-                    <LiveFxPicker
-                      value={state.liveFx}
-                      onChange={state.chooseLiveFx}
-                      variant="card"
-                    />
-                  </div>
-                ) : (
+                {!state.headphones && (
                   <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
                     <Headphones className="h-3.5 w-3.5 shrink-0 text-brand-teal" />
                     {t("layers.headphones")}

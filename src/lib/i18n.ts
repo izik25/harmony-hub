@@ -517,19 +517,6 @@ const en = {
     laterBy: "Voice {{ms}} ms later",
     resetTiming: "Back to automatic",
   },
-  liveFx: {
-    label: "Voice FX",
-    off: "Dry",
-    natural: "Natural",
-    studio: "Studio",
-    hard: "Hard Tune",
-    offHint: "Your voice as it is, with the least delay.",
-    naturalHint: "A touch of warmth and room, with no added delay.",
-    studioHint: "Bright and in a plate, like a finished vocal — with no added delay.",
-    hardHint: "The robotic, stepped autotune sound.",
-    cleanNote:
-      "Only your headphones hear it — the take records clean, and Studio tunes and masters it after.",
-  },
   layers: {
     title: "Vocal Layers",
     desc: "Stack doubles, harmonies and ad-libs on your take. Each layer is cleaned up, tuned to the song and lined up with your voice.",
@@ -1573,19 +1560,6 @@ const he = {
     laterBy: "לאחר את הקול ב-{{ms}} מ״ש",
     resetTiming: "חזרה לאוטומטי",
   },
-  liveFx: {
-    label: "אפקט קול",
-    off: "יבש",
-    natural: "טבעי",
-    studio: "סטודיו",
-    hard: "הארד טיון",
-    offHint: "הקול שלכם כמו שהוא, עם הכי מעט השהיה.",
-    naturalHint: "נגיעה של חום וחדר, בלי השהיה נוספת.",
-    studioHint: "בהיר ועם ריוורב, כמו שירה גמורה — בלי השהיה נוספת.",
-    hardHint: "סאונד האוטוטיון הרובוטי והמדורג.",
-    cleanNote:
-      "רק האוזניות שומעות את זה — הטייק נשמר נקי, והסטודיו מכוון ומבצע לו מאסטרינג אחר כך.",
-  },
   layers: {
     title: "שכבות קול",
     desc: "הוסיפו דאבלים, הרמוניות ואד-ליבים מעל הטייק. כל שכבה מנוקה, מכוונת לסולם של השיר ומסונכרנת לקול שלכם.",
@@ -2627,19 +2601,6 @@ const ar = {
     earlierBy: "قدّم الصوت {{ms}} مللي ثانية",
     laterBy: "أخّر الصوت {{ms}} مللي ثانية",
     resetTiming: "العودة إلى التلقائي",
-  },
-  liveFx: {
-    label: "مؤثر الصوت",
-    off: "جاف",
-    natural: "طبيعي",
-    studio: "استوديو",
-    hard: "أوتوتيون حاد",
-    offHint: "صوتك كما هو، بأقل تأخير.",
-    naturalHint: "لمسة من الدفء وصدى الغرفة، دون تأخير إضافي.",
-    studioHint: "لامع مع صدى، كغناء مكتمل — دون تأخير إضافي.",
-    hardHint: "صوت الأوتوتيون الآلي المتدرّج.",
-    cleanNote:
-      "تسمعه السماعات فقط — يُسجَّل الأداء نظيفًا، ثم يضبطه الاستوديو ويُجري له الماسترينغ.",
   },
   layers: {
     title: "طبقات صوتية",

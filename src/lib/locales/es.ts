@@ -481,19 +481,6 @@ export const es = {
     laterBy: "Voz {{ms}} ms más tarde",
     resetTiming: "Volver a automático",
   },
-  liveFx: {
-    label: "Efecto de voz",
-    off: "Seco",
-    natural: "Natural",
-    studio: "Estudio",
-    hard: "Hard Tune",
-    offHint: "Tu voz tal cual, con el menor retraso.",
-    naturalHint: "Un toque de calidez y de sala, sin retraso añadido.",
-    studioHint: "Brillante y con reverb, como una voz terminada — sin retraso añadido.",
-    hardHint: "El sonido robótico y escalonado del autotune.",
-    cleanNote:
-      "Solo lo oyes en los auriculares: la toma se graba limpia y el Estudio la afina y masteriza después.",
-  },
   layers: {
     title: "Capas de voz",
     desc: "Suma dobles, armonías y ad-libs a tu toma. Cada capa se limpia, se afina a la canción y se alinea con tu voz.",

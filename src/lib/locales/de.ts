@@ -480,19 +480,6 @@ export const de = {
     laterBy: "Stimme {{ms}} ms später",
     resetTiming: "Zurück zu automatisch",
   },
-  liveFx: {
-    label: "Stimmeffekt",
-    off: "Trocken",
-    natural: "Natürlich",
-    studio: "Studio",
-    hard: "Hard Tune",
-    offHint: "Deine Stimme, wie sie ist – mit der geringsten Verzögerung.",
-    naturalHint: "Ein Hauch Wärme und Raum, ohne zusätzliche Verzögerung.",
-    studioHint: "Brillant und mit Hall, wie ein fertiger Gesang – ohne zusätzliche Verzögerung.",
-    hardHint: "Der roboterhafte, stufige Autotune-Sound.",
-    cleanNote:
-      "Nur deine Kopfhörer hören das – der Take wird sauber aufgenommen, und das Studio stimmt und mastert ihn danach.",
-  },
   layers: {
     title: "Gesangsspuren",
     desc: "Leg Doubles, Harmonien und Ad-libs über deinen Take. Jede Spur wird gesäubert, auf den Song gestimmt und an deine Stimme angelegt.",

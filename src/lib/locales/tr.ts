@@ -478,19 +478,6 @@ export const tr = {
     laterBy: "Sesi {{ms}} ms sonraya al",
     resetTiming: "Otomatiğe dön",
   },
-  liveFx: {
-    label: "Ses efekti",
-    off: "Kuru",
-    natural: "Doğal",
-    studio: "Stüdyo",
-    hard: "Hard Tune",
-    offHint: "Sesin olduğu gibi, en az gecikmeyle.",
-    naturalHint: "Biraz sıcaklık ve oda havası, ek gecikme olmadan.",
-    studioHint: "Parlak ve reverbli, bitmiş bir vokal gibi — ek gecikme olmadan.",
-    hardHint: "Robotik, basamaklı autotune sesi.",
-    cleanNote:
-      "Bunu yalnızca kulaklığın duyar — kayıt temiz alınır, Stüdyo sonra akort eder ve masterlar.",
-  },
   layers: {
     title: "Vokal katmanları",
     desc: "Kaydının üstüne dubl, armoni ve ad-lib ekle. Her katman temizlenir, şarkıya göre akort edilir ve sesinle hizalanır.",

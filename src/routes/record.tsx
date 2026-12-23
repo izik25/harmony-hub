@@ -14,7 +14,6 @@ import {
   Pause,
   Loader2,
   Headphones,
-  AudioLines,
   Scissors,
   ArrowLeft,
   User,
@@ -72,13 +71,7 @@ import { Button } from "@/components/ui/button";
 import { smartUploadMedia } from "@/lib/blob-upload";
 import { createDraft } from "@/functions/posts";
 import { listGiftCatalog, buyFilterForSelf } from "@/functions/wallet";
-import {
-  listKaraokeArtists,
-  listKaraokeTracks,
-  getKaraokeTrack,
-  getKaraokeTrackScale,
-} from "@/functions/karaoke";
-import { LiveFxPicker, useLiveFxPreference } from "@/components/LiveFxPicker";
+import { listKaraokeArtists, listKaraokeTracks, getKaraokeTrack } from "@/functions/karaoke";
 import { prefetchMedia, rememberMedia } from "@/lib/media-cache";
 import { commitCheckpoint, trimCheckpoint } from "@/lib/audio-splice";
 import * as videoSplice from "@/lib/video-splice";
@@ -92,7 +85,6 @@ import {
 } from "@/lib/virtual-background";
 import { findHeadphones } from "@/lib/audio-output";
 import { startLiveMonitor, type LiveMonitor } from "@/lib/live-monitor";
-import { liveTuningAt, type LiveFxId, type LiveTuning } from "@/lib/live-voice-fx";
 import { outputLatencySeconds } from "@/lib/vocal-chain";
 
 export const Route = createFileRoute("/record")({
@@ -222,7 +214,7 @@ function measureRecordLatency(
 
 /** `active`: the recording mic is open (count-in and take). `monitor`: the live monitor runs — on
  * its own capture, so it can already be on before the take, from the moment the stage opens. */
-function useMicLevels(active: boolean, monitor: boolean, fx: LiveFxId, tuning: LiveTuning | null) {
+function useMicLevels(active: boolean, monitor: boolean) {
   const [levels, setLevels] = useState<number[]>(() => Array(BAR_COUNT).fill(6));
   const analyserRef = useRef<AnalyserNode | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -232,11 +224,6 @@ function useMicLevels(active: boolean, monitor: boolean, fx: LiveFxId, tuning: L
   // stops the level meter and the monitor after resuming a paused take.
   const ctxRef = useRef<AudioContext | null>(null);
   const monitorRef = useRef<LiveMonitor | null>(null);
-  // Read when the monitor (re)starts; live changes go straight to it (effects below).
-  const fxRef = useRef(fx);
-  fxRef.current = fx;
-  const tuningRef = useRef(tuning);
-  tuningRef.current = tuning;
   // Bumped whenever the OS kills a mic track out from under us (app backgrounded mid-pause, an
   // incoming call) so both captures below reopen instead of a resumed take recording a dead track.
   const [restartKey, setRestartKey] = useState(0);
@@ -310,7 +297,7 @@ function useMicLevels(active: boolean, monitor: boolean, fx: LiveFxId, tuning: L
   // takes) independently of whether the monitor was even audible. A second, unrelated capture
   // can't do that — whatever happens to it has no path back into the track being recorded.
   //
-  // The monitor itself — its low-latency context, backlog draining and voice effects — lives in
+  // The monitor itself — its low-latency context and backlog draining — lives in
   // live-monitor.ts, shared with Studio's vocal-layer recorder.
   useEffect(() => {
     if (!monitor) return;
@@ -328,10 +315,7 @@ function useMicLevels(active: boolean, monitor: boolean, fx: LiveFxId, tuning: L
       stream.getAudioTracks()[0]?.addEventListener("ended", () => {
         if (!cancelled) setRestartKey((k) => k + 1);
       });
-      handle = startLiveMonitor(stream, {
-        fx: fxRef.current,
-        tuning: tuningRef.current ?? undefined,
-      });
+      handle = startLiveMonitor(stream);
       monitorRef.current = handle;
       // The mic permission just granted above is what makes real device labels available. Not
       // awaited, so the hint never holds up the monitor itself.
@@ -349,13 +333,6 @@ function useMicLevels(active: boolean, monitor: boolean, fx: LiveFxId, tuning: L
       monitorStream?.getTracks().forEach((t) => t.stop());
     };
   }, [monitor, restartKey]);
-
-  useEffect(() => {
-    monitorRef.current?.setFx(fx);
-  }, [fx]);
-  useEffect(() => {
-    if (tuning) monitorRef.current?.setTuning(tuning);
-  }, [tuning]);
 
   const resumeAudio = () => {
     ctxRef.current?.resume().catch(() => {});
@@ -752,7 +729,7 @@ function RecordPage() {
   // take starts so it never sits over the lyrics while singing.
   const [selfieExpanded, setSelfieExpanded] = useState(false);
   const [openPanel, setOpenPanel] = useState<
-    "background" | "filters" | "pitch" | "looks" | "overlay" | "voice" | null
+    "background" | "filters" | "pitch" | "looks" | "overlay" | null
   >(null);
   // Manual key change for the backing track (± semitones), set live from the pitch rail control
   // below. Real pitch shifting, not a playbackRate trick — see pitchGraphRef/applyLivePitch: a
@@ -828,49 +805,13 @@ function RecordPage() {
   // Hearing yourself only ever runs through headphones — out of a phone speaker it just feeds
   // back into the mic — so without them it stays off and its rail button isn't shown at all.
   const [headphonesOn, setHeadphonesOn] = useState(false);
-  // What the singer hears on top of their own voice (live-voice-fx.ts) — tuned toward the notes
-  // of the playback at the point it's at, moved by the live key change.
-  const [liveFx, setLiveFx] = useLiveFxPreference();
-  const [liveTuning, setLiveTuning] = useState<LiveTuning | null>(null);
-  const { data: trackScale } = useQuery({
-    queryKey: ["trackScale", selectedTrack?.id],
-    queryFn: () => getKaraokeTrackScale({ data: { id: selectedTrack!.id } }),
-    enabled: !!selectedTrack && !beat,
-    staleTime: Infinity,
-  });
   const monitorActive = phase === "recording" || phase === "paused" || countdown !== null;
   const monitorOn = monitorEnabled && headphonesOn;
   // With headphones on, hearing yourself starts as soon as the stage is up — the moment its button
   // shows — not only once a take starts; off again while a finished take plays back.
   const stageOpen = !!selectedTrack && !pendingTrack && phase !== "finished";
   const monitorLive = monitorOn && (stageOpen || monitorActive);
-  useEffect(() => {
-    if (!monitorLive) return;
-    const update = () => {
-      const next = {
-        ...liveTuningAt(trackScale, videoRef.current?.currentTime ?? 0, pitchSemitones),
-        // Pitch correction only while the playback runs (see LiveTuning).
-        idle: phase !== "recording",
-      };
-      setLiveTuning((prev) =>
-        prev &&
-        prev.a4 === next.a4 &&
-        prev.idle === next.idle &&
-        prev.pcs?.join() === next.pcs?.join()
-          ? prev
-          : next,
-      );
-    };
-    update();
-    const id = window.setInterval(update, 400);
-    return () => window.clearInterval(id);
-  }, [monitorLive, trackScale, pitchSemitones, phase]);
-  const { stream, resumeAudio, micOpen } = useMicLevels(
-    monitorActive,
-    monitorLive,
-    liveFx,
-    liveTuning,
-  );
+  const { stream, resumeAudio, micOpen } = useMicLevels(monitorActive, monitorLive);
 
   // Remember the monitor preference across visits, same as any other studio setting — but only
   // once someone's actually made a choice. No stored value yet means "first time here," which
@@ -1109,9 +1050,6 @@ function RecordPage() {
           // Studio plays the backing in the key it was sung over (dropped by mistake 2026-12-06,
           // which left every key-changed take clashing with its backing in Studio).
           backingPitchSemitones: pitchSemitones,
-          // Sung into the live Hard Tune: that's the sound the singer chose, so Studio finishes the
-          // take in it too (they can switch styles there).
-          vocalStyle: monitorOn && liveFx === "hard" ? "hardtune" : undefined,
           karaokeTrackId: beat ? undefined : selectedTrack?.id,
           lyrics: beat && hasLyrics(lyrics) ? lyrics : undefined,
           title: selectedTrack
@@ -1795,16 +1733,6 @@ function RecordPage() {
                 active={monitorEnabled}
               />
             )}
-            {/* The voice effect only exists in the headphones, so it shows with them. Live: it can
-                change mid-take. */}
-            {headphonesOn && (
-              <RailControl
-                icon={<AudioLines className="h-5 w-5" />}
-                label={t("liveFx.label")}
-                onClick={() => setOpenPanel((p) => (p === "voice" ? null : "voice"))}
-                active={openPanel === "voice" || (monitorEnabled && liveFx !== "off")}
-              />
-            )}
             {beat && (
               <RailControl
                 icon={<ScrollText className="h-5 w-5" />}
@@ -1846,18 +1774,6 @@ function RecordPage() {
                       setOpenPanel(null);
                     }}
                     disabled={recording || phase === "paused"}
-                  />
-                ) : openPanel === "voice" ? (
-                  <LiveFxPicker
-                    value={liveFx}
-                    onChange={(id) => {
-                      setLiveFx(id);
-                      // Picking how your voice sounds means wanting to hear it — "Dry" too.
-                      if (!monitorEnabled) toggleMonitor();
-                      // Closes on a pick, like the stage's other trays.
-                      setOpenPanel(null);
-                    }}
-                    variant="glass"
                   />
                 ) : openPanel === "pitch" ? (
                   <PitchTray

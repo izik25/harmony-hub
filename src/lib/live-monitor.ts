@@ -1,14 +1,12 @@
-import { createMonitorVoice } from "./mic-noise-gate";
-import {
-  createLiveVoiceFx,
-  type LiveFxId,
-  type LiveTuning,
-  type LiveVoiceFx,
-} from "./live-voice-fx";
-
 /**
  * The live "hear yourself" monitor — shared by the record page and Studio's vocal-layer recorder.
- * Moved here unchanged from record.tsx, plus the voice effects stage (live-voice-fx.ts).
+ *
+ * Nothing processes the voice on its way to the ears: no effects, no tuning, no noise cleanup, no
+ * filters. The owner still heard themselves late on wired headphones (2026-12-23), so every live
+ * stage came out — the noise-cleanup AudioWorklet, the rumble filter and the voice effects
+ * (live tuning, EQ, plate). The mic goes straight to a volume and a delay-free safety limiter.
+ * The take was always recorded clean on its own capture; all the processing happens after the
+ * recording, in Studio.
  *
  * The monitor is rendered through a raw Web Audio graph (source -> gain -> ctx.destination)
  * rather than an <audio> element. HTMLMediaElement playback runs through a separate, much more
@@ -66,23 +64,15 @@ function monitorLimiterCurve(): Float32Array<ArrayBuffer> {
 export type LiveMonitor = {
   /** Wakes the context from inside a tap (a phone suspends a backgrounded page's contexts). */
   resume: () => void;
-  setFx: (id: LiveFxId) => void;
-  setTuning: (tuning: LiveTuning) => void;
   dispose: () => void;
 };
 
 /** Starts monitoring `stream` (a capture of its own, never the recorder's track — see record.tsx)
  * into the headphones. The caller owns the stream and stops it after dispose(). */
-export function startLiveMonitor(
-  stream: MediaStream,
-  { fx: initialFx = "off", tuning: initialTuning }: { fx?: LiveFxId; tuning?: LiveTuning } = {},
-): LiveMonitor {
+export function startLiveMonitor(stream: MediaStream): LiveMonitor {
   let disposed = false;
   let ctx: AudioContext | undefined;
   let watch: ReturnType<typeof setInterval> | undefined;
-  let voiceFx: LiveVoiceFx | undefined;
-  let fx = initialFx;
-  let tuning = initialTuning;
 
   const build = () => {
     // `latencyHint: "interactive"` is a broadly-safe preset the browser picks to cover any kind
@@ -103,45 +93,19 @@ export function startLiveMonitor(
     // twice) didn't shorten the delay at all, and put playback on the phone-call path — call
     // volume, voice processing, and narrowband SCO audio on Bluetooth.
     if (watch) clearInterval(watch);
-    voiceFx?.dispose();
     ctx?.close().catch(() => {});
     const c = new AudioContext({ latencyHint: 0 });
     ctx = c;
     c.resume().catch(() => {});
-    // [fresh mic source -> 8ms fade] -> rumble cut -> [voice cleanup] -> [voice effects] ->
-    // volume -> soft limiter -> headphones. Every node here works sample by sample with no
-    // buffering of its own (the highpass is a plain IIR biquad), so none of it adds delay — the
-    // effects add only what live-voice-fx.ts says, and nothing while they're off. The highpass at
-    // 100Hz takes out handling thumps, breath pops and room rumble — the low noise that was loud
-    // in the ears — and leaves the voice itself alone.
-    const rumble = c.createBiquadFilter();
-    rumble.type = "highpass";
-    rumble.frequency.value = 100;
-    rumble.Q.value = 0.7;
-    const fxIn = c.createGain();
+    // [fresh mic source -> 8ms fade] -> volume -> soft limiter -> headphones. Nothing else: the
+    // voice isn't processed live at all (see the top of this file). The limiter is a per-sample
+    // lookup with no buffering, so the path adds no delay of its own.
     const gain = c.createGain();
     gain.gain.value = MONITOR_GAIN;
     const limiter = c.createWaveShaper();
     limiter.curve = monitorLimiterCurve();
     limiter.oversample = "none";
-    rumble.connect(fxIn);
-    voiceFx = createLiveVoiceFx(c, fxIn, gain, fx, tuning);
     gain.connect(limiter).connect(c.destination);
-    // The noise cleanup that costs no delay: the soft expander + gentle compressor in
-    // mic-noise-gate.ts, spliced in between the rumble cut and the effects once its AudioWorklet
-    // has loaded (the monitor plays unprocessed until then, and stays that way if it can't). The
-    // browser's own noise suppressor — the other way this monitor has been cleaned up — buffers
-    // in 10ms frames and was what put the voice behind the beat; this runs sample by sample inside
-    // the same render block as everything else, so it adds nothing to the delay. It eases the
-    // room ~12dB down only between phrases and never cuts into a word.
-    createMonitorVoice(c, rumble).then((voice) => {
-      if (disposed || ctx !== c || voice.node === rumble) {
-        voice.dispose();
-        return;
-      }
-      rumble.disconnect(fxIn);
-      voice.node.connect(fxIn);
-    });
     const meter = c.createAnalyser();
     meter.fftSize = 512;
     const buf = new Float32Array(meter.fftSize);
@@ -153,7 +117,7 @@ export function startLiveMonitor(
       const t = c.currentTime;
       fade.gain.setValueAtTime(current ? 0 : 1, t);
       if (current) fade.gain.linearRampToValueAtTime(1, t + 0.008);
-      src.connect(fade).connect(rumble);
+      src.connect(fade).connect(gain);
       src.connect(meter);
       const old = current;
       current = { src, fade };
@@ -212,18 +176,9 @@ export function startLiveMonitor(
     resume: () => {
       ctx?.resume().catch(() => {});
     },
-    setFx: (id) => {
-      fx = id;
-      voiceFx?.setFx(id);
-    },
-    setTuning: (next) => {
-      tuning = next;
-      voiceFx?.setTuning(next);
-    },
     dispose: () => {
       disposed = true;
       if (watch) clearInterval(watch);
-      voiceFx?.dispose();
       ctx?.close().catch(() => {});
     },
   };

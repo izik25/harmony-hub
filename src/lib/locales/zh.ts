@@ -457,18 +457,6 @@ export const zh = {
     laterBy: "人声推迟 {{ms}} 毫秒",
     resetTiming: "恢复自动",
   },
-  liveFx: {
-    label: "人声效果",
-    off: "干声",
-    natural: "自然",
-    studio: "录音室",
-    hard: "硬修音",
-    offHint: "你的原声，延迟最低。",
-    naturalHint: "加一点温暖和空间感，不增加延迟。",
-    studioHint: "明亮、带混响，像成品人声——不增加延迟。",
-    hardHint: "机械感、阶梯式的自动修音效果。",
-    cleanNote: "只有耳机里能听到——录音本身保持干净，之后由工作室修音和母带处理。",
-  },
   layers: {
     title: "人声叠轨",
     desc: "在你的录音上叠加双轨、和声和即兴。每一层都会被清理、按歌曲修音，并与你的声音对齐。",

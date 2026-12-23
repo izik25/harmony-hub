@@ -482,19 +482,6 @@ export const it = {
     laterBy: "Voce {{ms}} ms più tardi",
     resetTiming: "Torna all’automatico",
   },
-  liveFx: {
-    label: "Effetto voce",
-    off: "Secco",
-    natural: "Naturale",
-    studio: "Studio",
-    hard: "Hard Tune",
-    offHint: "La tua voce così com'è, con il minimo ritardo.",
-    naturalHint: "Un tocco di calore e d'ambiente, senza ritardo aggiunto.",
-    studioHint: "Brillante e con riverbero, come una voce finita, senza ritardo aggiunto.",
-    hardHint: "Il suono autotune robotico, a scalini.",
-    cleanNote:
-      "Lo sentono solo le cuffie: la take viene registrata pulita, e lo Studio la intona e la masterizza dopo.",
-  },
   layers: {
     title: "Livelli vocali",
     desc: "Aggiungi raddoppi, armonie e ad-lib alla tua take. Ogni livello viene ripulito, intonato sulla canzone e allineato alla tua voce.",

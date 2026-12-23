@@ -480,19 +480,6 @@ export const pt = {
     laterBy: "Voz {{ms}} ms depois",
     resetTiming: "Voltar ao automático",
   },
-  liveFx: {
-    label: "Efeito de voz",
-    off: "Seco",
-    natural: "Natural",
-    studio: "Estúdio",
-    hard: "Hard Tune",
-    offHint: "Sua voz como ela é, com o menor atraso.",
-    naturalHint: "Um toque de calor e de ambiente, sem atraso extra.",
-    studioHint: "Brilhante e com reverb, como uma voz finalizada — sem atraso extra.",
-    hardHint: "O som robótico e em degraus do autotune.",
-    cleanNote:
-      "Só os fones ouvem isso — a gravação fica limpa, e o Estúdio afina e masteriza depois.",
-  },
   layers: {
     title: "Camadas de voz",
     desc: "Adicione dobras, harmonias e ad-libs à sua gravação. Cada camada é limpa, afinada na música e alinhada com a sua voz.",
