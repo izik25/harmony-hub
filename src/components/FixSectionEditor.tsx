@@ -12,6 +12,7 @@ import { replaceSegment } from "@/lib/audio-splice";
 import * as videoSplice from "@/lib/video-splice";
 import { openSelfieCamera, buildCombinedRecorder } from "@/lib/camera-capture";
 import { MIC_CONSTRAINTS } from "@/lib/layer-capture";
+import { outputLatencySeconds } from "@/lib/vocal-chain";
 import { translateServerError } from "@/lib/i18n";
 import { LogoPulse } from "@/components/LogoPulse";
 import { ScrollSafeRange } from "@/components/ScrollSafeRange";
@@ -117,16 +118,25 @@ export function FixSectionEditor({
   // it, a stray timeupdate firing after the phase has already moved on (e.g. user cancels mid-cue)
   // could kick off a recording nobody asked for anymore.
   const cueingRef = useRef(false);
+  // Where the marked start lands in the new recording — what the splice cuts it at. The recorder
+  // runs from the start of the pre-roll, with the backing playing straight through it, so these
+  // are read off the backing's own clock (see the probe in startFix).
+  const recorderStartRef = useRef(0);
+  const backingStartedAtRef = useRef<number | null>(null);
+  const inputLatencyRef = useRef(0);
+  const stopProbeRef = useRef<(() => void) | null>(null);
+  // Fallback with no backing to measure against: when the cue crossed the start, and where.
+  const crossRef = useRef<{ wall: number; take: number } | null>(null);
 
   // Where the backing is at a point of the take: the take's 0 sits backingStartOffsetSeconds into
   // it (the skipped intro, or a "choose a part" start), and the take runs recordLatencySeconds
   // behind what the singer heard. Seeking the backing to the take's own time played a different
   // part of the song (and the lyrics for it) than the one being fixed.
-  const backingLead =
-    (backingStartOffsetSeconds ?? 0) -
-    (recordLatencySeconds ?? 0) +
-    vocalOffsetSeconds +
-    (backingPitchSemitones !== 0 ? PITCH_SHIFT_DELAY_SECONDS : 0);
+  // `takeToBacking`: the backing point heard with a point of the take. `backingLead` adds what a
+  // key-changed backing needs to start early to be heard at that point.
+  const takeToBacking =
+    (backingStartOffsetSeconds ?? 0) - (recordLatencySeconds ?? 0) + vocalOffsetSeconds;
+  const backingLead = takeToBacking + (backingPitchSemitones !== 0 ? PITCH_SHIFT_DELAY_SECONDS : 0);
   const backingAt = (takeSeconds: number) => Math.max(0, takeSeconds + backingLead);
 
   // Where the take is, for the lyrics: the take's own player while marking and cueing; once the
@@ -177,6 +187,7 @@ export function FixSectionEditor({
   useEffect(() => {
     return () => {
       clearInterval(elapsedTimerRef.current);
+      stopProbeRef.current?.();
       streamRef.current?.getTracks().forEach((t) => t.stop());
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
@@ -243,35 +254,15 @@ export function FixSectionEditor({
     streamRef.current = null;
   };
 
-  const beginRecording = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: MIC_CONSTRAINTS });
-      streamRef.current = stream;
-      chunksRef.current = [];
-      const recorder =
-        videoUrl && camStreamRef.current
-          ? buildCombinedRecorder(stream, camStreamRef.current).recorder
-          : new MediaRecorder(stream, { audioBitsPerSecond: 128_000 });
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
-      mediaRecorderRef.current = recorder;
-      recorder.start();
-      recordWallRef.current = performance.now();
-      setPhase("recording");
-      setElapsed(0);
-      elapsedTimerRef.current = setInterval(() => setElapsed((s) => s + 1), 1000);
-      if (backingTrackUrl && backingRef.current && start != null) {
-        backingRef.current.currentTime = backingAt(start);
-        backingRef.current.volume = 0.35;
-        backingRef.current.play().catch(() => {});
-      }
-    } catch {
-      toast.error(t("studio.fixMicDenied"));
-      setPhase("marking");
-    }
-  };
-
+  /**
+   * Punches in. The mic opens and the recorder starts *before* the cue, and the backing plays
+   * straight through from the pre-roll into the fix: nothing is opened, seeked or restarted at the
+   * marked point itself. An earlier version opened the mic only once the cue reached the start (up
+   * to a second on a phone, with the music running on meanwhile) and then jumped the backing back
+   * to the start point, so the singer came in off the beat, and nothing measured how late the new
+   * recording ran. Now the splice cuts the recording where the take's start actually falls, read
+   * off the backing's clock the same way record.tsx's measureRecordLatency measures a take.
+   */
   const startFix = async () => {
     if (start == null || end == null || end <= start) {
       toast.error(t("studio.fixInvalidRange"));
@@ -280,33 +271,110 @@ export function FixSectionEditor({
     const audio = audioRef.current;
     if (!audio) return;
     setPhase("cueing");
-    cueingRef.current = true;
-    const preroll = Math.max(0, start - PREROLL_SECONDS);
-    audio.currentTime = preroll;
-    if (backingRef.current) {
-      backingRef.current.currentTime = backingAt(preroll);
-      backingRef.current.play().catch(() => {});
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: MIC_CONSTRAINTS });
+    } catch {
+      toast.error(t("studio.fixMicDenied"));
+      setPhase("marking");
+      return;
     }
+    streamRef.current = stream;
+    chunksRef.current = [];
+    const recorder =
+      videoUrl && camStreamRef.current
+        ? buildCombinedRecorder(stream, camStreamRef.current).recorder
+        : new MediaRecorder(stream, { audioBitsPerSecond: 128_000 });
+    recorder.ondataavailable = (e) => {
+      if (e.data.size > 0) chunksRef.current.push(e.data);
+    };
+    mediaRecorderRef.current = recorder;
+    const settings = stream.getAudioTracks()[0]?.getSettings() as
+      (MediaTrackSettings & { latency?: number }) | undefined;
+    inputLatencyRef.current = settings?.latency ?? 0;
+    backingStartedAtRef.current = null;
+    crossRef.current = null;
+
+    const preroll = Math.max(0, start - PREROLL_SECONDS);
+    const backing = backingTrackUrl ? backingRef.current : null;
+    if (backing) {
+      backing.currentTime = backingAt(preroll);
+      // Ducked for the whole punch-in (pre-roll included), so less of it leaks into the mic.
+      backing.volume = 0.35;
+    }
+    recorder.onstart = (e) => {
+      recorderStartRef.current = e.timeStamp;
+      if (!backing) return;
+      // Where the backing was when the recorder started, as heard: its playhead now minus the time
+      // since, sampled once it's actually moving and kept as a running median. A key-changed
+      // backing plays through Web Audio, which its playhead runs ahead of by the output latency
+      // and the shifter's delay.
+      const samples: number[] = [];
+      let last = -1;
+      const timer = setInterval(() => {
+        const elapsed = (performance.now() - e.timeStamp) / 1000;
+        if (elapsed > 4) return clearInterval(timer);
+        if (elapsed < 0.2 || backing.paused || backing.seeking || backing.currentTime === last) {
+          return;
+        }
+        last = backing.currentTime;
+        const heardLag =
+          backingPitchSemitones !== 0 ? outputLatencySeconds() + PITCH_SHIFT_DELAY_SECONDS : 0;
+        samples.push(backing.currentTime - elapsed * backing.playbackRate - heardLag);
+        const sorted = [...samples].sort((x, y) => x - y);
+        backingStartedAtRef.current = sorted[Math.floor(sorted.length / 2)];
+      }, 100);
+      stopProbeRef.current = () => clearInterval(timer);
+    };
+    recorder.start();
+    audio.currentTime = preroll;
+    backing?.play().catch(() => {});
+    cueingRef.current = true;
     audio.play().catch(() => {
+      // No cue to play (the take can't play here): straight into the fix.
       cueingRef.current = false;
-      beginRecording();
+      enterRecording(start);
     });
   };
 
-  // Fires continuously while the pre-roll cue plays; the moment playback reaches the marked start
-  // point, pause the cue (it must be silent before the mic opens, or the old take bleeds straight
-  // into the new take) and hand off to the actual recording.
+  const enterRecording = (takeTime: number) => {
+    crossRef.current = { wall: performance.now(), take: takeTime };
+    recordWallRef.current = performance.now();
+    setPhase("recording");
+    setElapsed(0);
+    elapsedTimerRef.current = setInterval(() => setElapsed((s) => s + 1), 1000);
+  };
+
+  // Fires continuously while the pre-roll cue plays; as playback nears the marked start point, the
+  // old take stops (a little early, so what's still in the output buffer is gone before the start
+  // and doesn't bleed into the new take on a speaker). The recorder and the backing keep running.
   const handleCueTimeUpdate = () => {
     if (!cueingRef.current || start == null) return;
     const audio = audioRef.current;
-    if (!audio || audio.currentTime < start - 0.05) return;
+    if (!audio || audio.currentTime < start - 0.25) return;
     cueingRef.current = false;
+    const at = audio.currentTime;
     audio.pause();
-    beginRecording();
+    enterRecording(at);
+  };
+
+  /** Where the take's marked start falls in the new recording, seconds. */
+  const segmentOffset = (takeStart: number) => {
+    const startedAt = backingStartedAtRef.current;
+    if (startedAt != null) {
+      // A sample recorded at r was sung to the backing heard at startedAt + r - input latency,
+      // which is take time (that - takeToBacking).
+      return takeStart + takeToBacking - startedAt + inputLatencyRef.current;
+    }
+    // No backing: by the clock, from where the cue crossed the start.
+    const cross = crossRef.current;
+    if (!cross) return 0;
+    return (cross.wall - recorderStartRef.current) / 1000 + (takeStart - cross.take);
   };
 
   const stopRecording = () => {
     clearInterval(elapsedTimerRef.current);
+    stopProbeRef.current?.();
     backingRef.current?.pause();
     const recorder = mediaRecorderRef.current;
     if (!recorder || recorder.state !== "recording") return;
@@ -326,14 +394,21 @@ export function FixSectionEditor({
         // when newBlob is actually a video file (verified against a real recorded take) — so the
         // audio side of the fix needs no special-casing here at all.
         const audioBase = await fetch(rawVocalUrl).then((r) => r.blob());
-        const [audioResult, videoResult] = await Promise.all([
-          replaceSegment(audioBase, start, end, newBlob),
-          videoUrl
-            ? fetch(videoUrl)
-                .then((r) => r.blob())
-                .then((videoBase) => videoSplice.replaceSegment(videoBase, start, end, newBlob))
-            : Promise.resolve(null),
-        ]);
+        const offset = Math.max(0, segmentOffset(start));
+        const audioResult = await replaceSegment(audioBase, start, end, newBlob, offset);
+        const videoResult = videoUrl
+          ? await fetch(videoUrl)
+              .then((r) => r.blob())
+              .then((videoBase) =>
+                videoSplice.replaceSegment(
+                  videoBase,
+                  start,
+                  start + audioResult.replacedSeconds,
+                  newBlob,
+                  offset,
+                ),
+              )
+          : null;
         pendingBlobRef.current = audioResult.blob;
         setPreviewUrl(URL.createObjectURL(audioResult.blob));
         if (videoResult) {
@@ -403,6 +478,8 @@ export function FixSectionEditor({
 
   const cancelPanel = () => {
     clearInterval(elapsedTimerRef.current);
+    stopProbeRef.current?.();
+    cueingRef.current = false;
     audioRef.current?.pause();
     backingRef.current?.pause();
     if (mediaRecorderRef.current?.state === "recording") {
@@ -449,9 +526,10 @@ export function FixSectionEditor({
           )}
           {backingTrackUrl && (
             // Visible (and synced to the vocal) during marking/cueing/recording so the karaoke
-            // lyrics baked into this video are on screen at the exact point being fixed — muted
-            // outside of actual recording, since during marking this is just a visual reference,
-            // not something that should also be heard playing alongside the vocal preview.
+            // lyrics baked into this video are on screen at the exact point being fixed. Heard
+            // from the pre-roll on, so the singer has the beat before the punch-in, and it plays
+            // straight through into the fix; muted while marking, where it's only a visual
+            // reference, not something to hear alongside the vocal preview.
             <video
               ref={backingRef}
               src={backingTrackUrl}
@@ -462,7 +540,7 @@ export function FixSectionEditor({
                   : "hidden"
               }
               playsInline
-              muted={phase !== "recording"}
+              muted={phase !== "cueing" && phase !== "recording"}
             />
           )}
           {videoUrl && (

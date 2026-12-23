@@ -67,19 +67,30 @@ export async function trimCheckpoint(
   return { blob: audioBufferToWavBlob(trimmed), seconds: trimmed.duration };
 }
 
+/** Fade length at each edge of a replaced window, so the cut never clicks. Seconds. */
+const SPLICE_FADE_SECONDS = 0.005;
+
 /**
- * Replaces the [startSeconds, endSeconds) window of an already-finished take with a freshly
- * recorded segment, keeping everything before and after untouched — the "punch in and fix just
+ * Replaces the [startSeconds, endSeconds) window of an already-finished take with part of a freshly
+ * recorded segment, keeping everything before and after untouched, the "punch in and fix just
  * this part" flow (Studio's Fix a Section), as opposed to commitCheckpoint/trimCheckpoint which
- * only ever grow or cut a take from its live end. `segmentBlob` doesn't need to be the same
- * length as the window it replaces; the rest of the take shifts to fit whatever was recorded.
+ * only ever grow or cut a take from its live end.
+ *
+ * The take keeps its exact length and timeline: the window is filled from `segmentOffsetSeconds`
+ * into the segment (where the take's startSeconds falls in the new recording, measured by the
+ * caller) for exactly the window's length. An earlier version dropped the whole segment in and
+ * moved the rest of the take to fit it; the segment ran however long the singer kept recording,
+ * so everything after a fix played that much late against the music (the owner heard a second's
+ * delay, 2026-12-23). A segment that stops before the window's end only replaces what it covers;
+ * the original stays after that. Returns how many seconds of the window were replaced.
  */
 export async function replaceSegment(
   baseBlob: Blob,
   startSeconds: number,
   endSeconds: number,
   segmentBlob: Blob,
-): Promise<{ blob: Blob; seconds: number }> {
+  segmentOffsetSeconds = 0,
+): Promise<{ blob: Blob; seconds: number; replacedSeconds: number }> {
   const baseBuffer = await decodeBlob(baseBlob);
   const segmentBuffer = await decodeBlob(segmentBlob);
   const sampleRate = baseBuffer.sampleRate;
@@ -91,21 +102,25 @@ export async function replaceSegment(
     startFrame,
     Math.min(baseBuffer.length, Math.round(endSeconds * sampleRate)),
   );
-
-  const baseData = baseBuffer.getChannelData(0);
-  const before = baseData.subarray(0, startFrame);
-  const after = baseData.subarray(endFrame);
   const segmentData = segmentBuffer.getChannelData(0);
+  const offsetFrame = Math.max(0, Math.round(segmentOffsetSeconds * segmentBuffer.sampleRate));
+  const frames = Math.max(0, Math.min(endFrame - startFrame, segmentData.length - offsetFrame));
 
-  const out = new AudioBuffer({
-    length: before.length + segmentData.length + after.length,
-    numberOfChannels: 1,
-    sampleRate,
-  });
+  const out = new AudioBuffer({ length: baseBuffer.length, numberOfChannels: 1, sampleRate });
   const outData = out.getChannelData(0);
-  outData.set(before, 0);
-  outData.set(segmentData, before.length);
-  outData.set(after, before.length + segmentData.length);
+  const baseData = baseBuffer.getChannelData(0);
+  outData.set(baseData, 0);
+  const fade = Math.min(Math.round(SPLICE_FADE_SECONDS * sampleRate), Math.floor(frames / 2));
+  for (let i = 0; i < frames; i++) {
+    const fresh = segmentData[offsetFrame + i];
+    // Crossfades over `fade` frames at both edges; the new take alone in between.
+    const w = fade > 0 ? Math.min(1, (i + 0.5) / fade, (frames - i - 0.5) / fade) : 1;
+    outData[startFrame + i] = w * fresh + (1 - w) * baseData[startFrame + i];
+  }
 
-  return { blob: audioBufferToWavBlob(out), seconds: out.duration };
+  return {
+    blob: audioBufferToWavBlob(out),
+    seconds: out.duration,
+    replacedSeconds: frames / sampleRate,
+  };
 }

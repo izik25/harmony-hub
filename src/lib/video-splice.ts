@@ -156,10 +156,17 @@ export async function replaceSegment(
   startSeconds: number,
   endSeconds: number,
   segmentBlob: Blob,
+  // Where startSeconds falls in the new recording — the window is filled from there for exactly
+  // its own length, so the footage keeps the take's timeline (audio-splice.ts's replaceSegment).
+  segmentOffsetSeconds = 0,
 ): Promise<{ blob: Blob; seconds: number }> {
   return captureSequence([
     { blob: baseBlob, endAt: startSeconds },
-    { blob: segmentBlob },
+    {
+      blob: segmentBlob,
+      startAt: segmentOffsetSeconds,
+      endAt: segmentOffsetSeconds + (endSeconds - startSeconds),
+    },
     { blob: baseBlob, startAt: endSeconds },
   ]);
 }
