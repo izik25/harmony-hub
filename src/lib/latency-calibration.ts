@@ -12,7 +12,8 @@ import { findHeadphones } from "./audio-output";
  * fell back on the measurement and played with the voice that much behind the beat.
  *
  * So whenever Studio finds bleed in a take recorded on this phone, the gap between the two is
- * kept for that route, and the record page adds the median of the last few to what it measures.
+ * kept for that route, and the record page adds the median of the last few to what it measures
+ * (until there are some, a prior measured on Android — see ANDROID_PRIOR).
  * Stored in localStorage: it belongs to this phone, its browser and its headphones.
  */
 
@@ -53,10 +54,26 @@ export async function currentRoute(): Promise<ListenRoute> {
   return /bluetooth/i.test(headphone.label) ? "bluetooth" : "wired";
 }
 
-/** The correction learned for `route`, seconds; 0 until Studio has found bleed in a take on it. */
+/**
+ * What an Android phone's measurement misses before it has learned its own, seconds: on the
+ * owner's Samsung the bleed-verified wired takes missed by 224, 226 and 227ms, Bluetooth ones by
+ * 520-670ms (2026-12-23). Learning alone wasn't enough: with wired headphones that don't leak,
+ * Studio never finds bleed to learn from, and every take stayed that far behind the beat. A
+ * speaker plays out through the same media path as wired. Elsewhere (iPhone, desktop) nothing was
+ * measured, so nothing is assumed.
+ */
+const ANDROID_PRIOR: Record<ListenRoute, number> = { wired: 0.225, speaker: 0.225, bluetooth: 0.6 };
+
+function priorCorrection(route: ListenRoute): number {
+  const android = typeof navigator !== "undefined" && /android/i.test(navigator.userAgent);
+  return android ? ANDROID_PRIOR[route] : 0;
+}
+
+/** The correction for `route`, seconds: the median of what Studio learned from bleed on this
+ * phone, or until it has, the Android prior above. */
 export function latencyCorrection(route: ListenRoute): number {
   const list = read<number[]>(correctionKey(route), []);
-  if (list.length === 0) return 0;
+  if (list.length === 0) return priorCorrection(route);
   const sorted = [...list].sort((a, b) => a - b);
   return sorted[Math.floor(sorted.length / 2)];
 }
