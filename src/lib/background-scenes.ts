@@ -91,12 +91,14 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
 }
 
 let assetsPromise: Promise<SceneAssets> | null = null;
+// The loaded assets, for animators (which only get a frame time) — set once loading resolves.
+let brandAssets: SceneAssets | null = null;
 export function loadSceneAssets(): Promise<SceneAssets> {
   if (!assetsPromise) {
     assetsPromise = Promise.all([
       loadImage("/brand/logo-wordmark-alpha.png"),
       loadImage("/brand/logo-mark.png"),
-    ]).then(([wordmark, mark]) => ({ wordmark, mark }));
+    ]).then(([wordmark, mark]) => (brandAssets = { wordmark, mark }));
   }
   return assetsPromise;
 }
@@ -564,54 +566,196 @@ function paintCondenserMic(ctx: Ctx, w: number, h: number, a: SceneAssets) {
 
 // ─── Scenes ──────────────────────────────────────────────────────────────────────────────────────
 
-/** Studio 26's own backdrop: a black "screen" with the wordmark softly out of focus behind you. */
-function paintBrand(ctx: Ctx, w: number, h: number, a: SceneAssets) {
+/**
+ * Studio 26's own backdrop: a black stage. The speaker mark (icon only, no wordmark) hangs sharp
+ * at the top like a lit emblem, a soft key light falls from it onto the singer, and slow colored
+ * beams sweep in from the corners and up from the floor. Almost everything stays black so the
+ * singer is the brightest thing in frame.
+ */
+function brandLogoBox(w: number, h: number) {
+  // Never past ~1.1× the 256px artwork, so the mark always draws crisp, never upscaled-soft.
+  const size = Math.round(Math.min(w * 0.3, h * 0.17, 282));
+  return { cx: w / 2, cy: h * 0.035 + size / 2, size };
+}
+
+// The mark sits on its own black square; feather it to a circle so no edge can show on the stage.
+const maskedMarkCache = new Map<string, HTMLCanvasElement>();
+function maskedMark(mark: HTMLImageElement, size: number): HTMLCanvasElement {
+  const key = `${mark.src}:${size}`;
+  const hit = maskedMarkCache.get(key);
+  if (hit) return hit;
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  const x = c.getContext("2d")!;
+  x.imageSmoothingEnabled = true;
+  x.imageSmoothingQuality = "high";
+  x.drawImage(mark, 0, 0, size, size);
+  x.globalCompositeOperation = "destination-in";
+  const r = size / 2;
+  const m = x.createRadialGradient(r, r, r * 0.86, r, r, r);
+  m.addColorStop(0, "rgba(0,0,0,1)");
+  m.addColorStop(1, "rgba(0,0,0,0)");
+  x.fillStyle = m;
+  x.fillRect(0, 0, size, size);
+  maskedMarkCache.set(key, c);
+  return c;
+}
+
+/** A soft light cone pointing straight down from its top-center, tinted `color`, built once. */
+const beamSpriteCache = new Map<string, HTMLCanvasElement>();
+function beamSprite(color: string): HTMLCanvasElement {
+  const hit = beamSpriteCache.get(color);
+  if (hit) return hit;
+  const W = 96;
+  const H = 320;
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  const x = c.getContext("2d")!;
+  const g = x.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, color);
+  g.addColorStop(0.5, color);
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  x.fillStyle = g;
+  // Nested cones, each a little wider and fainter: a bright core that falls off to soft edges.
+  const layers = 7;
+  for (let i = 0; i < layers; i++) {
+    const half = (W / 2) * ((i + 1) / layers);
+    x.globalAlpha = 0.2;
+    x.beginPath();
+    x.moveTo(W / 2 - 1.5, 0);
+    x.lineTo(W / 2 - half, H);
+    x.lineTo(W / 2 + half, H);
+    x.lineTo(W / 2 + 1.5, 0);
+    x.closePath();
+    x.fill();
+  }
+  beamSpriteCache.set(color, c);
+  return c;
+}
+
+function drawSoftBeam(
+  ctx: Ctx,
+  x: number,
+  y: number,
+  angle: number, // radians from straight down, positive toward +x
+  len: number,
+  width: number,
+  color: string,
+  alpha: number,
+) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(-angle);
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(beamSprite(color), -width / 2, 0, width, len);
+  ctx.restore();
+}
+
+const aim = (fx: number, fy: number, tx: number, ty: number) => Math.atan2(tx - fx, ty - fy);
+
+const brandRigs = memoBySize((w, h): BeamRig[] => [
+  // Corner spots from the top, crossing toward the singer.
+  {
+    x: -w * 0.03,
+    y: -h * 0.02,
+    color: "#bf5af2",
+    base: aim(-w * 0.03, -h * 0.02, w * 0.46, h * 0.8),
+    swing: 0.16,
+    speed: 0.33,
+    phase: 0,
+  },
+  {
+    x: w * 1.03,
+    y: -h * 0.02,
+    color: "#00c7be",
+    base: aim(w * 1.03, -h * 0.02, w * 0.54, h * 0.8),
+    swing: 0.16,
+    speed: 0.29,
+    phase: 2.1,
+  },
+  // Floor uplights, fanning up and out past the singer's shoulders.
+  {
+    x: w * 0.1,
+    y: h * 1.02,
+    color: "#ff2d55",
+    base: aim(w * 0.1, h * 1.02, -w * 0.05, 0),
+    swing: 0.14,
+    speed: 0.41,
+    phase: 1.2,
+  },
+  {
+    x: w * 0.9,
+    y: h * 1.02,
+    color: "#0a84ff",
+    base: aim(w * 0.9, h * 1.02, w * 1.05, 0),
+    swing: 0.14,
+    speed: 0.37,
+    phase: 3.4,
+  },
+]);
+
+function paintBrand(ctx: Ctx, w: number, h: number) {
   const s = Math.min(w, h);
-  ctx.fillStyle = "#040406";
+  ctx.fillStyle = "#000";
   ctx.fillRect(0, 0, w, h);
-  // A dim, lit-from-the-front backdrop: barely-there charcoal in the middle falling off to black.
-  const lit = ctx.createRadialGradient(w / 2, h * 0.42, 0, w / 2, h * 0.42, Math.max(w, h) * 0.75);
-  lit.addColorStop(0, "#1a1920");
-  lit.addColorStop(0.55, "#0b0b0f");
-  lit.addColorStop(1, "#030304");
-  ctx.fillStyle = lit;
+  // A hint of depth: the stage behind the singer is a breath lighter than the wings.
+  const depth = ctx.createRadialGradient(w / 2, h * 0.5, 0, w / 2, h * 0.5, Math.max(w, h) * 0.7);
+  depth.addColorStop(0, "#0d0c12");
+  depth.addColorStop(0.6, "#050507");
+  depth.addColorStop(1, "#000");
+  ctx.fillStyle = depth;
   ctx.fillRect(0, 0, w, h);
 
-  // The speaker mark, huge and deeply out of focus, centered behind the singer: its rainbow ring
-  // peeks out around the head and shoulders like a halo.
-  if (a.mark) {
-    const m = s * 1.12;
-    soft(ctx, w, h, 7, 0.5, (c) => c.drawImage(a.mark!, w / 2 - m / 2, h * 0.47 - m / 2, m, m));
-  } else {
-    soft(ctx, w, h, 7, 0.45, (c) => {
-      c.lineWidth = s * 0.05;
-      c.strokeStyle = rainbowStroke(c, w / 2, h * 0.47);
-      c.beginPath();
-      c.arc(w / 2, h * 0.47, s * 0.42, 0, Math.PI * 2);
-      c.stroke();
-    });
-  }
+  const { cx, cy, size } = brandLogoBox(w, h);
+  // Key light: a warm cone falling from the emblem onto the singer.
+  soft(ctx, w, h, 4, 1, (c) =>
+    drawSoftBeam(c, cx, cy, 0, h * 1.05, Math.max(w * 0.95, s * 0.9), "#fff1dc", 0.2),
+  );
+  // Back-light behind the emblem: a white bloom with the ring's rainbow spilling around it.
+  glow(ctx, cx, cy, size * 1.25, "#ffffff", 0.07);
+  // Wide and very soft, centered on the ring itself, so it reads as light spill, not a 2nd ring.
+  soft(ctx, w, h, 10, 0.5, (c) => {
+    c.lineWidth = size * 0.16;
+    c.strokeStyle = rainbowStroke(c, cx, cy);
+    c.beginPath();
+    c.arc(cx, cy, size * 0.4, 0, Math.PI * 2);
+    c.stroke();
+  });
 
-  // The wordmark across the top, slightly out of focus — like a printed backdrop just past the
-  // camera's depth of field — with a faint sharp pass over it so it still reads at a glance.
-  if (a.wordmark) {
-    const ww = Math.min(w * 0.84, h * 0.75);
-    const wh = (ww * a.wordmark.height) / a.wordmark.width;
-    const wx = (w - ww) / 2;
-    const wy = h * 0.055;
-    soft(ctx, w, h, 2.6, 0.9, (c) => c.drawImage(a.wordmark!, wx, wy, ww, wh));
-    ctx.globalAlpha = 0.22;
-    ctx.drawImage(a.wordmark, wx, wy, ww, wh);
-    ctx.globalAlpha = 1;
-  }
+  // Stage floor: a soft pool of light under the singer and a faint lip where the floor ends.
+  const pool = ctx.createRadialGradient(w / 2, h * 0.98, 0, w / 2, h * 0.98, w * 0.6);
+  pool.addColorStop(0, "rgba(255,236,210,0.12)");
+  pool.addColorStop(1, "rgba(255,236,210,0)");
+  ctx.save();
+  ctx.translate(0, h * 0.98);
+  ctx.scale(1, 0.28);
+  ctx.translate(0, -h * 0.98);
+  ctx.fillStyle = pool;
+  ctx.fillRect(0, h * 0.98 - w * 0.6, w, w * 1.2);
+  ctx.restore();
 
-  // Floor fade + vignette to keep the edges calm and the singer the brightest thing in frame.
-  const floor = ctx.createLinearGradient(0, h * 0.75, 0, h);
-  floor.addColorStop(0, "rgba(0,0,0,0)");
-  floor.addColorStop(1, "rgba(0,0,0,0.6)");
-  ctx.fillStyle = floor;
-  ctx.fillRect(0, h * 0.75, w, h * 0.25);
-  vignette(ctx, w, h, 0.65);
+  vignette(ctx, w, h, 0.85);
+}
+
+function animateBrand(ctx: Ctx, w: number, h: number, t: number) {
+  const len = Math.hypot(w, h) * 1.05;
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  for (const b of brandRigs(w, h)) {
+    const a = b.base + Math.sin(t * b.speed + b.phase) * b.swing;
+    // Breathing intensity, so the rig feels run by a light desk rather than frozen.
+    const k = 0.75 + 0.25 * Math.sin(t * b.speed * 1.7 + b.phase * 1.3);
+    drawSoftBeam(ctx, b.x, b.y, a, len, len * 0.3, b.color, 0.2 * k);
+  }
+  ctx.restore();
+}
+
+/** The emblem, drawn last and sharp, so no beam ever washes over it. */
+function brandEmblem(ctx: Ctx, w: number, h: number, a: SceneAssets) {
+  if (!a.mark) return;
+  const { cx, cy, size } = brandLogoBox(w, h);
+  ctx.drawImage(maskedMark(a.mark, size), Math.round(cx - size / 2), Math.round(cy - size / 2));
 }
 
 function paintStudio(ctx: Ctx, w: number, h: number) {
@@ -1420,7 +1564,13 @@ const flat =
   };
 
 const SCENES: Partial<Record<BackgroundId, SceneDef>> = {
-  brand: { paint: paintBrand },
+  brand: {
+    paint: paintBrand,
+    animate: (ctx, w, h, t) => {
+      animateBrand(ctx, w, h, t);
+      if (brandAssets) brandEmblem(ctx, w, h, brandAssets);
+    },
+  },
   micStage: { paint: paintMicStage, animate: animateMicStage, foreground: paintMicOnStand },
   micBooth: { paint: paintMicBooth, foreground: paintCondenserMic },
   arena: { paint: paintArena, animate: animateArena },
