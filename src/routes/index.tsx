@@ -83,7 +83,7 @@ function HomePage() {
   return (
     <AppShell overlayNav width="feed">
       <TopBar transparent />
-      <div className="relative -mt-14 lg:mt-0">
+      <div className="relative -mt-[calc(3.5rem+var(--safe-top))] lg:mt-0">
         {isPending ? (
           <FeedStage>
             <LevelMeter live bars={14} className="h-16 w-40 opacity-80" />
@@ -449,7 +449,7 @@ function FeedItem({
         initial={false}
         animate={active ? { opacity: 1, y: 0 } : { opacity: 0, y: 24 }}
         transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1], delay: active ? 0.05 : 0 }}
-        className="absolute bottom-32 end-3 z-10 flex flex-col items-center gap-5"
+        className="absolute bottom-[calc(8rem+var(--safe-bottom))] end-3 z-10 flex flex-col items-center gap-5"
       >
         <div className="relative">
           <img
@@ -549,7 +549,7 @@ function FeedItem({
         initial={false}
         animate={active ? { opacity: 1, y: 0 } : { opacity: 0, y: 24 }}
         transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1], delay: active ? 0.1 : 0 }}
-        className="absolute inset-x-0 bottom-0 z-10 p-4 pe-20 pb-24"
+        className="absolute inset-x-0 bottom-0 z-10 p-4 pe-20 pb-[calc(6rem+var(--safe-bottom))]"
       >
         <Link
           to="/profile/$handle"

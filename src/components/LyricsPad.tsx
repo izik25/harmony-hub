@@ -365,7 +365,7 @@ export function LyricsEditor({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92dvh] gap-3 overflow-y-auto p-5">
+      <DialogContent className="max-h-[calc(92dvh-var(--safe-top)-var(--safe-bottom))] gap-3 overflow-y-auto p-5">
         <DialogHeader className="pe-8">
           <DialogTitle>{t("lyrics.editTitle")}</DialogTitle>
           <DialogDescription>{t("lyrics.editHint")}</DialogDescription>

@@ -84,7 +84,7 @@ function AdminPage() {
 
   return (
     <div className="min-h-screen bg-background text-foreground">
-      <header className="sticky top-0 z-10 flex h-16 items-center justify-between border-b border-border bg-background/90 px-4 backdrop-blur lg:px-8">
+      <header className="sticky top-0 z-10 flex h-[calc(4rem+var(--safe-top))] items-center pt-[var(--safe-top)] justify-between border-b border-border bg-background/90 px-4 backdrop-blur lg:px-8">
         <div className="flex items-center gap-2">
           <ShieldCheck className="h-5 w-5 text-brand-coral" />
           <h1 className="text-lg font-bold">ניהול · Studio26</h1>

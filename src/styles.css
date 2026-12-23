@@ -109,6 +109,28 @@
   /* Browser surfaces carry the palette too. */
   ::selection { background: oklch(0.57 0.2 25 / 0.45); color: var(--foreground); }
   :root { caret-color: var(--coral-text); accent-color: var(--brand-coral); scrollbar-color: oklch(1 0 0 / 0.16) transparent; }
+
+  /* A round avatar is a fixed square: a photo that isn't square fills it cropped, never squashed. */
+  img.rounded-full { object-fit: cover; }
+}
+
+/* The phone's own bars. The page is edge-to-edge (viewport-fit=cover), so in the Android app (and
+   a phone browser in full screen) it draws under the status bar and under the navigation buttons /
+   gesture bar. Anything tappable keeps clear of them through these; on desktop they are 0. */
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+}
+/* For a full-screen stage whose controls are positioned against its edges (the recording screen,
+   the live room, the post viewer): a border as thick as each system bar moves the stage's
+   positioned children inside the safe area all at once, since they place themselves against the
+   padding box, and paints the strip under the bar in the stage's own color. */
+@utility safe-frame {
+  border-style: solid;
+  border-color: var(--safe-frame-color, #000);
+  border-width: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
 }
 
 /* Decorative loops stop for people who ask for less motion; state changes stay. */

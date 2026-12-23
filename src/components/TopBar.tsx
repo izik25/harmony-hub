@@ -51,7 +51,7 @@ export function TopBar({ transparent = false }: { transparent?: boolean }) {
 
   return (
     <div
-      className={`vt-top-bar sticky top-0 z-30 flex h-14 items-center justify-between gap-2 ps-4 pe-2 lg:hidden ${
+      className={`vt-top-bar sticky top-0 z-30 flex h-[calc(3.5rem+var(--safe-top))] items-center pt-[var(--safe-top)] justify-between gap-2 ps-4 pe-2 lg:hidden ${
         transparent
           ? "bg-gradient-to-b from-black/55 via-black/15 to-transparent"
           : "topbar-settle border-b md:border-b-0 md:[box-shadow:0_0_0_100vmax_var(--bar-bg),0_1px_0_100vmax_var(--bar-line)] md:[clip-path:inset(0_-100vmax_-1px)]"

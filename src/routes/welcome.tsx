@@ -80,7 +80,7 @@ function WelcomePage() {
       </aside>
 
       <div className="relative h-dvh w-full max-w-[520px] shrink-0 overflow-hidden bg-black lg:my-6 lg:h-[calc(100dvh-3rem)] lg:rounded-[28px] lg:border lg:border-border">
-        <header className="absolute inset-x-0 top-0 z-30 flex items-center justify-between bg-gradient-to-b from-black/70 via-black/25 to-transparent px-4 py-3">
+        <header className="absolute inset-x-0 top-0 z-30 flex items-center justify-between bg-gradient-to-b from-black/70 via-black/25 to-transparent px-4 pb-3 pt-[calc(0.75rem+var(--safe-top))]">
           <img
             src="/brand/logo-wordmark-alpha.png"
             alt="Studio26"
@@ -371,7 +371,7 @@ function PublicFeedItem({
         initial={false}
         animate={active ? { opacity: 1, y: 0 } : { opacity: 0, y: 24 }}
         transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1], delay: active ? 0.05 : 0 }}
-        className="absolute bottom-32 end-3 z-10 flex flex-col items-center gap-5"
+        className="absolute bottom-[calc(8rem+var(--safe-bottom))] end-3 z-10 flex flex-col items-center gap-5"
       >
         <button onClick={onGate} className="relative">
           <img
@@ -414,7 +414,7 @@ function PublicFeedItem({
         initial={false}
         animate={active ? { opacity: 1, y: 0 } : { opacity: 0, y: 24 }}
         transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1], delay: active ? 0.1 : 0 }}
-        className="absolute inset-x-0 bottom-0 z-10 p-4 pe-20 pb-8"
+        className="absolute inset-x-0 bottom-0 z-10 p-4 pe-20 pb-[calc(2rem+var(--safe-bottom))]"
       >
         <button onClick={onGate} className="flex items-center gap-2 text-white">
           <span className="font-display text-base font-bold">{post.user.name}</span>

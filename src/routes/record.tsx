@@ -1902,7 +1902,7 @@ function RecordPage() {
         // scrolling settings page — chosen once here (backgroundId/monitorEnabled/etc. all still
         // live in this component's own state, untouched by this branch) and never blocking the
         // lyrics, which always stay centered and readable.
-        <div className="fixed inset-0 z-40 mx-auto flex max-w-[520px] flex-col bg-black">
+        <div className="safe-frame fixed inset-0 z-40 mx-auto flex max-w-[520px] flex-col bg-black">
           {/* These karaoke clips are 640x360 (16:9) — object-cover on a tall phone screen scales
               by height and crops nearly 75% off the sides, which was slicing most of every lyric
               line in half since the text runs almost the full width of the frame. object-contain
@@ -2199,7 +2199,7 @@ function RecordPage() {
             </div>
           )}
 
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/80 via-black/35 to-transparent px-4 pb-6 pt-10">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/80 via-black/35 to-transparent px-4 pb-8 pt-10">
             {(phase === "recording" || phase === "paused") && seconds > 0 && (
               <div className="pointer-events-auto mb-3">
                 <ScrubBar
@@ -2597,7 +2597,7 @@ function KaraokePickerFullScreen({
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: 24 }}
           transition={{ duration: 0.22 }}
-          className="fixed inset-0 z-40 mx-auto flex max-w-[520px] flex-col bg-background"
+          className="safe-frame fixed inset-0 z-40 mx-auto flex max-w-[520px] flex-col bg-background [--safe-frame-color:var(--background)]"
         >
           <div className="flex items-center gap-3 border-b border-border px-4 py-3">
             {artist ? (
@@ -2866,7 +2866,7 @@ function KaraokeSegmentPicker({
   };
 
   return (
-    <div className="fixed inset-0 z-40 mx-auto flex max-w-[520px] flex-col bg-background">
+    <div className="safe-frame fixed inset-0 z-40 mx-auto flex max-w-[520px] flex-col bg-background [--safe-frame-color:var(--background)]">
       <div className="flex items-center gap-3 border-b border-border px-4 py-3">
         <button
           onClick={onBack}

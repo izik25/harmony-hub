@@ -55,7 +55,7 @@ function ConversationPage() {
         <aside className="hidden lg:block lg:h-[calc(100dvh-2rem)] lg:overflow-y-auto lg:pt-6">
           <ConversationList activeId={conversationId} />
         </aside>
-        <div className="flex h-[calc(100dvh-136px)] flex-col px-4 pt-3 lg:h-[calc(100dvh-2rem)] lg:px-0 lg:pt-6">
+        <div className="flex h-[calc(100dvh-136px-var(--safe-top)-var(--safe-bottom))] flex-col px-4 pt-3 lg:h-[calc(100dvh-2rem)] lg:px-0 lg:pt-6">
           <div className="-mx-1 flex items-center gap-2 border-b border-border pb-3">
             <Link
               to="/messages"

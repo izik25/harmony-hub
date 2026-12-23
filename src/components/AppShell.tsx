@@ -43,7 +43,7 @@ export function AppShell({
           hideNav ? "" : DESKTOP_WIDTH[width]
         }`}
       >
-        <main className={`relative flex-1 ${hideNav || overlayNav ? "" : "pb-20 lg:pb-8"}`}>
+        <main className={`relative flex-1 ${hideNav || overlayNav ? "" : "pb-[calc(5rem+var(--safe-bottom))] lg:pb-8"}`}>
           {children}
         </main>
         {!hideNav && <BottomNav overlay={overlayNav} />}

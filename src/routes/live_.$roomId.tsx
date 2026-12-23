@@ -108,7 +108,7 @@ function LiveRoomPage() {
 
   return (
     <AppShell hideNav>
-      <div className="relative h-screen">
+      <div className="safe-frame relative h-dvh">
         <LiveKitRoom
           serverUrl={session.livekitUrl}
           token={session.token}

@@ -29,7 +29,7 @@ export function PostViewerDialog({
     <Dialog open={!!post} onOpenChange={(v) => !v && onClose()}>
       <DialogContent
         showCloseButton={false}
-        className="left-0 top-0 h-[100dvh] w-screen max-w-none translate-x-0 translate-y-0 gap-0 rounded-none border-0 bg-black p-0 sm:rounded-none"
+        className="safe-frame! left-0 top-0 h-[100dvh] w-screen max-w-none translate-x-0 translate-y-0 gap-0 rounded-none bg-black p-0 sm:rounded-none"
       >
         {post && (
           <div className="relative flex h-full w-full flex-col items-center justify-center">

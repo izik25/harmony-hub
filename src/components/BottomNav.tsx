@@ -49,7 +49,7 @@ export function BottomNav({ overlay = false }: { overlay?: boolean }) {
           : "nav-surface border-t border-border"
       }`}
     >
-      <ul className="mx-auto grid max-w-2xl grid-cols-5 items-end px-2 pb-[max(env(safe-area-inset-bottom),8px)] pt-2">
+      <ul className="mx-auto grid max-w-2xl grid-cols-5 items-end px-2 pb-[calc(var(--safe-bottom)+8px)] pt-2">
         {items.map((it) => {
           const active = pathname === it.to;
           const Icon = it.icon;
