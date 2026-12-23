@@ -220,6 +220,8 @@ function measureRecordLatency(
   return () => clearInterval(timer);
 }
 
+/** `active`: the recording mic is open (count-in and take). `monitor`: the live monitor runs — on
+ * its own capture, so it can already be on before the take, from the moment the stage opens. */
 function useMicLevels(active: boolean, monitor: boolean, fx: LiveFxId, tuning: LiveTuning | null) {
   const [levels, setLevels] = useState<number[]>(() => Array(BAR_COUNT).fill(6));
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -311,7 +313,7 @@ function useMicLevels(active: boolean, monitor: boolean, fx: LiveFxId, tuning: L
   // The monitor itself — its low-latency context, backlog draining and voice effects — lives in
   // live-monitor.ts, shared with Studio's vocal-layer recorder.
   useEffect(() => {
-    if (!active || !monitor) return;
+    if (!monitor) return;
     let cancelled = false;
     let monitorStream: MediaStream | undefined;
     let handle: LiveMonitor | undefined;
@@ -346,7 +348,7 @@ function useMicLevels(active: boolean, monitor: boolean, fx: LiveFxId, tuning: L
       handle?.dispose();
       monitorStream?.getTracks().forEach((t) => t.stop());
     };
-  }, [active, monitor, restartKey]);
+  }, [monitor, restartKey]);
 
   useEffect(() => {
     monitorRef.current?.setFx(fx);
@@ -838,8 +840,12 @@ function RecordPage() {
   });
   const monitorActive = phase === "recording" || phase === "paused" || countdown !== null;
   const monitorOn = monitorEnabled && headphonesOn;
+  // With headphones on, hearing yourself starts as soon as the stage is up — the moment its button
+  // shows — not only once a take starts; off again while a finished take plays back.
+  const stageOpen = !!selectedTrack && !pendingTrack && phase !== "finished";
+  const monitorLive = monitorOn && (stageOpen || monitorActive);
   useEffect(() => {
-    if (!monitorActive || !monitorOn) return;
+    if (!monitorLive) return;
     const update = () => {
       const next = liveTuningAt(trackScale, videoRef.current?.currentTime ?? 0, pitchSemitones);
       setLiveTuning((prev) =>
@@ -849,10 +855,10 @@ function RecordPage() {
     update();
     const id = window.setInterval(update, 400);
     return () => window.clearInterval(id);
-  }, [monitorActive, monitorOn, trackScale, pitchSemitones]);
+  }, [monitorLive, trackScale, pitchSemitones]);
   const { stream, resumeAudio, micOpen } = useMicLevels(
     monitorActive,
-    monitorOn,
+    monitorLive,
     liveFx,
     liveTuning,
   );
@@ -1839,6 +1845,8 @@ function RecordPage() {
                       setLiveFx(id);
                       // Picking how your voice sounds means wanting to hear it — "Dry" too.
                       if (!monitorEnabled) toggleMonitor();
+                      // Closes on a pick, like the stage's other trays.
+                      setOpenPanel(null);
                     }}
                     variant="glass"
                   />
