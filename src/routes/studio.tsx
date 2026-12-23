@@ -104,6 +104,8 @@ import { TakeEditor } from "@/components/TakeEditor";
 import { StudioDoor } from "@/components/StudioDoor";
 import { LyricsCard, LyricsEditor, useDraftLyrics } from "@/components/LyricsPad";
 import { hasLyrics } from "@/lib/lyrics";
+import { ScalePicker } from "@/components/ScalePicker";
+import { isScaleChoice, scaleOf, type ScaleChoice, type ScaleMode } from "@/lib/scale-choice";
 import {
   MAX_VOCAL_OFFSET_MS,
   normalizeTakeEdit,
@@ -323,6 +325,12 @@ function StudioPage() {
   // beat after it stops moving (see runPitchCorrection) rather than live, since per-note pitch
   // tracking can't run inside a live Web Audio graph. AI mastering sets it too.
   const [autotune, setA] = useState(0);
+  // A key picked by hand for the autotune (ScalePicker), kept on this phone per draft; null = the
+  // playback's own notes (takeScaleMap).
+  const [scaleChoice, setScaleChoice] = useState<ScaleChoice>(null);
+  const scaleChoiceRef = useRef<ScaleChoice>(null);
+  // The key mastering's analysis heard, for a song with none stored.
+  const [detectedKey, setDetectedKey] = useState<{ tonic: number; mode: ScaleMode } | null>(null);
   // Every other knob — see MixSettings in vocal-chain.ts. Live: changes apply to the chain as you
   // drag, and publish renders exactly these values.
   const [mix, setMix] = useState<MixSettings>(DEFAULT_MIX);
@@ -455,6 +463,27 @@ function StudioPage() {
     autotuneCommitTimer.current = window.setTimeout(() => runPitchCorrection(n / 100), 300);
   };
 
+  // What every tuning pass aims at: the key picked by hand, or the playback's own notes.
+  const effectiveScaleMap = (vocalOffsetMs: number): ScaleMap | undefined => {
+    const choice = scaleChoiceRef.current;
+    return choice ? [{ start: 0, scale: scaleOf(choice) }] : takeScaleMap(draft, vocalOffsetMs);
+  };
+  const pickScale = (choice: ScaleChoice) => {
+    setScaleChoice(choice);
+    scaleChoiceRef.current = choice;
+    if (draftId) {
+      try {
+        if (choice) localStorage.setItem(`hh:scale:${draftId}`, JSON.stringify(choice));
+        else localStorage.removeItem(`hh:scale:${draftId}`);
+      } catch {
+        // Storage full or blocked: the pick still holds for this visit.
+      }
+    }
+    scaleMapRef.current = effectiveScaleMap(editRef.current.vocalOffsetMs);
+    // Re-tuned to the new key at the strength already set.
+    if (autotune > 0) runPitchCorrection(autotune / 100);
+  };
+
   const { data: draft } = useQuery({
     queryKey: ["draft", draftId],
     queryFn: () => getDraft({ data: { id: draftId! } }),
@@ -476,6 +505,16 @@ function StudioPage() {
     const saved = isVocalStyle(draft.vocalStyle) ? draft.vocalStyle : "natural";
     setVocalStyle(saved);
     styleRef.current = saved;
+    let savedScale: ScaleChoice = null;
+    try {
+      const raw = JSON.parse(localStorage.getItem(`hh:scale:${draft.id}`) ?? "null");
+      savedScale = isScaleChoice(raw) ? raw : null;
+    } catch {
+      // A broken entry is just no pick.
+    }
+    setScaleChoice(savedScale);
+    scaleChoiceRef.current = savedScale;
+    if (savedScale) scaleMapRef.current = [{ start: 0, scale: scaleOf(savedScale) }];
     const savedEdit = normalizeTakeEdit(draft);
     setEdit(savedEdit);
     editRef.current = savedEdit;
@@ -725,7 +764,7 @@ function StudioPage() {
     gateAppliedRef.current = false;
     prepAppliedRef.current = false;
     referenceA4Ref.current = storedReferenceA4(draft);
-    scaleMapRef.current = takeScaleMap(draft, editRef.current.vocalOffsetMs);
+    scaleMapRef.current = effectiveScaleMap(editRef.current.vocalOffsetMs);
     alignedBackingRef.current = null;
     masterRunRef.current++;
     setMasterStage("idle");
@@ -902,7 +941,7 @@ function StudioPage() {
     const vocalOffsetMs = clamp(ms, -MAX_VOCAL_OFFSET_MS, MAX_VOCAL_OFFSET_MS);
     saveEdit({ ...editRef.current, vocalOffsetMs });
     // Tuning aims at the music's notes, which move with it.
-    scaleMapRef.current = takeScaleMap(draft, vocalOffsetMs);
+    scaleMapRef.current = effectiveScaleMap(vocalOffsetMs);
     const chain = chainRef.current;
     const aligned = alignedBackingRef.current;
     if (!chain || !aligned) return;
@@ -985,7 +1024,7 @@ function StudioPage() {
     ready,
     playing,
     mixRef,
-    scaleMap: takeScaleMap(draft),
+    scaleMap: scaleChoice ? [{ start: 0, scale: scaleOf(scaleChoice) }] : takeScaleMap(draft),
     referenceA4: storedReferenceA4(draft),
     transport: layerTransport,
   });
@@ -1322,6 +1361,7 @@ function StudioPage() {
         const key = keyLabel(stored.tonic + (draft?.backingPitchSemitones ?? 0), stored.mode);
         lines.push({ key: "studio.reportKeySong", values: { key } });
       } else if (song.key) {
+        setDetectedKey(song.key);
         lines.push({
           key: "studio.reportKey",
           values: { key: keyLabel(song.key.tonic, song.key.mode) },
@@ -1925,6 +1965,25 @@ function StudioPage() {
           </span>
           {t("record.manualEdit")}
         </h2>
+        <div className="mt-3">
+          <ScalePicker
+            value={scaleChoice}
+            onChange={pickScale}
+            songKey={
+              draft?.trackScale
+                ? {
+                    tonic:
+                      (((draft.trackScale.tonic + (draft.backingPitchSemitones ?? 0)) % 12) + 12) %
+                      12,
+                    mode: draft.trackScale.mode,
+                  }
+                : detectedKey
+            }
+            hasSongScale={!!draft?.trackScale}
+            autotuneOn={autotune > 0}
+            disabled={!ready || aiMasterBusy}
+          />
+        </div>
         <div className="mt-2 pb-1">
           {/* Live levels on the separate stems — what you hear is what publish renders.
                       On an already-mixed file there's nothing separate to balance. */}
