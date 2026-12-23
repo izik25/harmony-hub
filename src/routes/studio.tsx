@@ -190,7 +190,12 @@ function takeScaleMap(draft: DraftDTO | undefined, vocalOffsetMs = 0): ScaleMap 
   // A voice nudged later (take-edit.ts) has the music running that much earlier under it.
   const lead =
     draft.backingStartOffsetSeconds - draft.recordLatencyMs / 1000 + vocalOffsetMs / 1000;
-  return song.sections.map(([start, scale]) => ({ start: start - lead, scale }));
+  // Sung over the playback in another key (the record page's key change): its notes move with it.
+  const key = draft.backingPitchSemitones ?? 0;
+  return song.sections.map(([start, scale]) => ({
+    start: start - lead,
+    scale: key === 0 ? scale : scale.map((pc) => (((pc + key) % 12) + 12) % 12),
+  }));
 }
 
 /** The playback's own A4 as stored with its notes — 440 when not stored or within
@@ -1192,7 +1197,10 @@ function StudioPage() {
       const keyLabel = (tonic: number, mode: "major" | "minor") =>
         `${NOTE_NAMES[((tonic % 12) + 12) % 12]} ${t(mode === "major" ? "studio.modeMajor" : "studio.modeMinor")}`;
       if (stored && fit) {
-        const key = keyLabel(stored.tonic + fit.shift, stored.mode);
+        const key = keyLabel(
+          stored.tonic + (draft?.backingPitchSemitones ?? 0) + fit.shift,
+          stored.mode,
+        );
         lines.push(
           fit.shift === 0
             ? { key: "studio.reportKeySong", values: { key } }

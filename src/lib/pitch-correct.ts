@@ -51,9 +51,12 @@ function lowpass(data: Float32Array, sampleRate: number, hz: number): Float32Arr
 /**
  * Where a sung frequency should be pulled to. Without a scale, the nearest chromatic note. With
  * the song's scale (pitch classes, C = 0 — see song-analysis.ts), a frame whose nearest semitone
- * falls outside the key is pulled to the closer in-key neighbor instead, since that's almost always
- * a missed note — unless it's already sung within 30 cents of that out-of-key semitone, which is a
- * deliberate chromatic/blue note sung in tune and is left where the singer put it.
+ * falls outside it is pulled to the closer note inside it, the way a key-set Auto-Tune or Voloco
+ * does. The scale is the playback's own notes at that moment, chromatic extras included (see
+ * below), so a note outside it is one the music isn't playing: an out-of-key semitone sung squarely
+ * used to be kept as a "deliberate" chromatic note, but on a pitchy take that kept (and even
+ * created) clashes — on the owner's 2026-12-23 take, 19% of the raw singing sat on out-of-key
+ * semitones and the tuning raised it to 26%. Pulled into the scale, 5-6%.
  *
  * The scale is the playback's own notes at that point in the song (ScaleMap, measured once per
  * karaoke track by song-scale.ts), never a major/minor template guessed from the take: the songs
@@ -66,7 +69,7 @@ export function targetNoteFreq(freq: number, scale?: readonly number[], referenc
   const semitones = 12 * Math.log2(freq / referenceA4);
   const nearest = Math.round(semitones);
   const pitchClass = (n: number) => (((n + 9) % 12) + 12) % 12; // semitones from A4 → C = 0
-  if (!scale || scale.includes(pitchClass(nearest)) || Math.abs(semitones - nearest) < 0.3) {
+  if (!scale || scale.includes(pitchClass(nearest))) {
     return referenceA4 * 2 ** (nearest / 12);
   }
   const candidates = [nearest - 1, nearest + 1].filter((n) => scale.includes(pitchClass(n)));
@@ -279,18 +282,17 @@ const SCALE_BOUNDARY_SEC = 0.75;
 /** Notes this close to a semitone (after the singer's steady offset) were sung on purpose — what
  * checks whether the playback's notes fit this take. Semitones. */
 const SCALE_FIT_SURE = 0.25;
-/** Share of that confidently sung singing allowed outside the playback's notes. More, and the map
- * doesn't describe what was sung: the key was changed while recording (tried again shifted, see
- * fitScale), or the take doesn't line up with the track; then no scale is used at all. */
+/** A shifted scale is used only when it fits the confidently sung singing this well (share outside
+ * it at most) — a clean key change, sung in the shifted key. */
 const SCALE_FIT_MAX_MISS = 0.06;
 /** A shifted scale is only tried when this much of the singing misses the track's own key. */
 const SCALE_SHIFT_MIN_MISS = 0.2;
-/** Under this much confidently sung singing, seconds, there's too little to check the fit on. */
+/** Under this much confidently sung singing, seconds, there's too little to try a shift on. */
 const SCALE_FIT_MIN_SEC = 3;
 
 /** How the playback's notes were applied to a take: `shift` semitones (non-zero when the key was
- * changed while recording) and the share of confidently sung singing outside them. null when no
- * map was given, or it didn't fit and the take was tuned to the nearest semitone instead. */
+ * changed while recording and not stored) and the share of confidently sung singing outside them.
+ * null only when no map was given and the take is tuned to the nearest semitone. */
 export type ScaleFit = { shift: number; miss: number } | null;
 
 /** Per-frame pitch classes from a ScaleMap, shifted by `shift` semitones, both sides of a section
@@ -321,12 +323,14 @@ function scaleResolver(
 }
 
 /**
- * Checks the playback's notes against what was actually sung before trusting them: a note sung
- * squarely on a semitone (SCALE_FIT_SURE) that the map doesn't have is a miss. Within
- * SCALE_FIT_MAX_MISS, the map is used as is. Otherwise the take was most likely sung in another
- * key (the record page's live key change isn't stored with the take), so every other shift is
- * tried and the best one used if it fits. If none does, no scale — the nearest semitone, as
- * before the playbacks had their notes stored.
+ * Which key the playback's notes apply in. A note sung squarely on a semitone (SCALE_FIT_SURE)
+ * that the map doesn't have is a miss. When a lot of the singing misses (SCALE_SHIFT_MIN_MISS) and
+ * one shifted scale fits it cleanly (SCALE_FIT_MAX_MISS), the take was sung in another key — a
+ * live key change from before it was stored with the take — and that shift is used. Otherwise the
+ * map is used as is, however much the singing misses it: the playback is what the voice is heard
+ * against, so its notes are the right targets. Dropping the map for a pitchy take, as this did
+ * until 2026-12-23, left the nearest semitone — a coin toss on every note sung between two — and
+ * on the owner's take tuned 26% of the singing onto notes the music wasn't playing.
  */
 function fitScale(
   map: ScaleMap | undefined,
@@ -350,17 +354,16 @@ function fitScale(
       if (!scale.includes((pc - shift + 12) % 12)) misses[shift] += length;
     }
   }
-  if ((sure * track.hop) / sampleRate < SCALE_FIT_MIN_SEC) return { scaleAt: NO_SCALE, fit: null };
+  const asIs = { scaleAt: base, fit: { shift: 0, miss: sure > 0 ? misses[0] / sure : 0 } };
+  if ((sure * track.hop) / sampleRate < SCALE_FIT_MIN_SEC) return asIs;
+  // Only a clear key change counts: a pitchy take in the track's key must not be aimed at a
+  // shifted scale that happens to fit some of its misses better.
+  if (misses[0] / sure < SCALE_SHIFT_MIN_MISS) return asIs;
   let shift = 0;
-  if (misses[0] / sure > SCALE_FIT_MAX_MISS) {
-    // Only a clear key change counts: a take in the track's key that just misses a little too
-    // often must not be aimed at a shifted scale that happens to fit a few notes better.
-    if (misses[0] / sure < SCALE_SHIFT_MIN_MISS) return { scaleAt: NO_SCALE, fit: null };
-    for (let s = 1; s < 12; s++) if (misses[s] < misses[shift]) shift = s;
-    if (misses[shift] / sure > SCALE_FIT_MAX_MISS) return { scaleAt: NO_SCALE, fit: null };
-  }
+  for (let s = 1; s < 12; s++) if (misses[s] < misses[shift]) shift = s;
+  if (shift === 0 || misses[shift] / sure > SCALE_FIT_MAX_MISS) return asIs;
   return {
-    scaleAt: shift === 0 ? base : scaleResolver(map, track, sampleRate, shift),
+    scaleAt: scaleResolver(map, track, sampleRate, shift),
     fit: { shift: shift > 6 ? shift - 12 : shift, miss: misses[shift] / sure },
   };
 }
@@ -560,10 +563,10 @@ const AMBIGUOUS_FROM = 0.32;
  * note is chosen with it taken out, and the target is that note on the track's own grid — the
  * whole voice moves onto the track, each note to the note it was going for.
  *
- * What's left after the offset (`residual`) still says how sure that choice is: a note sitting
- * near halfway on the singer's own grid could have been meant either way, and correcting it the
- * wrong way is the worst thing tuning can do, so that part of its correction is mostly held back
- * (see `confidence`). The offset comes from singerOffset.
+ * Without the song's scale, what's left after the offset (`residual`) still says how sure that
+ * choice is: a note sitting near halfway on the singer's own grid could have been meant either
+ * way, so that part of its correction is mostly held back (see `confidence`). The offset comes
+ * from singerOffset.
  */
 function retargetForSinger(notes: Note[], bias: number, scaleAt: ScaleAt, referenceA4: number) {
   for (const note of notes) {
@@ -575,15 +578,15 @@ function retargetForSinger(notes: Note[], bias: number, scaleAt: ScaleAt, refere
     );
     note.targetSemis = intended;
     note.residual = meant - intended;
-    // Only ambiguous if the note on the other side was a real option too: with the song's scale
-    // known, a note near halfway between an in-key note and an out-of-key one was going for the
-    // in-key one, so it's tuned in full rather than left audibly off.
-    const rival = Math.round(intended + Math.sign(note.residual));
-    const rivalInKey = !scale || scale.includes(pitchClassOf(rival));
-    note.confidence =
-      rivalInKey || Math.abs(note.residual) > 0.5
-        ? 1 - 0.7 * smoothstep(AMBIGUOUS_FROM, 0.48, Math.abs(note.residual))
-        : 1;
+    // With the song's scale known, every note is tuned in full: one sung between two of its notes
+    // sits on a note the music isn't playing (the scale's notes are a tone or a semitone apart),
+    // and held back there it was the clash the owner heard as tuning that pulls wrong (2026-12-23).
+    // Without a scale, a note near halfway between two semitones could have been meant either
+    // way, and correcting it the wrong way is the worst thing tuning can do, so most of it is
+    // held back.
+    note.confidence = scale
+      ? 1
+      : 1 - 0.7 * smoothstep(AMBIGUOUS_FROM, 0.48, Math.abs(note.residual));
   }
 }
 
