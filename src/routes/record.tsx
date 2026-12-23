@@ -84,6 +84,12 @@ import {
   type VirtualBackgroundComposer,
 } from "@/lib/virtual-background";
 import { findHeadphones } from "@/lib/audio-output";
+import {
+  currentRoute,
+  latencyCorrection,
+  rememberTake,
+  type ListenRoute,
+} from "@/lib/latency-calibration";
 import { startLiveMonitor, type LiveMonitor } from "@/lib/live-monitor";
 import { outputLatencySeconds } from "@/lib/vocal-chain";
 
@@ -727,8 +733,14 @@ function RecordPage() {
   // latency or quality cost for the common case.
   const videoSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const pitchShiftRef = useRef<Tone.PitchShift | null>(null);
-  // How late this take runs behind the backing — see measureRecordLatency. Seconds.
+  // How late this take runs behind the backing — see measureRecordLatency. Seconds. Stored with
+  // the take: the measurement plus what this phone's measurements have been found to miss on the
+  // way the singer is listening (latency-calibration.ts).
   const recordLatencyRef = useRef(0);
+  // The measurement alone and the route it was taken on, for Studio to learn that correction from
+  // when it finds the take's bleed.
+  const measuredLatencyRef = useRef(0);
+  const latencyRouteRef = useRef<ListenRoute | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   // Everything committed before the currently-live MediaRecorder segment — every pause, scrub
   // checkpoint, or confirmed cut folds the live segment into this (see audio-splice.ts) and
@@ -1019,6 +1031,9 @@ function RecordPage() {
     ]);
     // Studio opens on this same take — hand it the bytes so it doesn't download them again.
     rememberMedia(raw.url, rawBlob);
+    if (latencyRouteRef.current) {
+      rememberTake(raw.url, latencyRouteRef.current, measuredLatencyRef.current);
+    }
     return createDraft({
       data: {
         audioUrl: raw.url,
@@ -1167,10 +1182,20 @@ function RecordPage() {
       // Measured on a fresh take only — a resume carries on from the same backing it was
       // already in step with.
       const fresh = !baseBlobRef.current;
-      if (fresh) recordLatencyRef.current = 0;
+      if (fresh) {
+        recordLatencyRef.current = 0;
+        measuredLatencyRef.current = 0;
+        latencyRouteRef.current = null;
+      }
       recorder.onstart = (e) => {
         const video = videoRef.current;
         if (!fresh || !video || cancelled) return;
+        currentRoute()
+          .then((route) => {
+            latencyRouteRef.current = route;
+            recordLatencyRef.current = measuredLatencyRef.current + latencyCorrection(route);
+          })
+          .catch(() => {});
         const settings = recordingStream.getAudioTracks()[0]?.getSettings() as
           (MediaTrackSettings & { latency?: number }) | undefined;
         stopLatencyProbe = measureRecordLatency(
@@ -1185,7 +1210,9 @@ function RecordPage() {
             return outputLatencySeconds() + (pitchShiftRef.current?.pitch ? 0.05 : 0);
           },
           (seconds) => {
-            recordLatencyRef.current = seconds;
+            measuredLatencyRef.current = seconds;
+            const route = latencyRouteRef.current;
+            recordLatencyRef.current = seconds + (route ? latencyCorrection(route) : 0);
           },
         );
       };

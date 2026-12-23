@@ -169,6 +169,10 @@ export type Stems = {
    * take started, bleed delay compensated — see alignBacking), the same length, unity gain. null
    * for an a-cappella take or when the backing track couldn't be fetched. */
   backing: AudioBuffer | null;
+  /** How late the backing reached the mic, seconds, when its bleed was found in the take (and so
+   * aligned the backing exactly); null when there was none to find and the record page's own
+   * measurement did. Studio learns this phone's latency correction from it (latency-calibration.ts). */
+  bleedSeconds: number | null;
 };
 
 /**
@@ -317,16 +321,17 @@ export async function prepareStems(
   // search is centered on the latency measured while recording, so it only has to find what that
   // measurement missed; with no bleed to find (headphones) the measurement is the alignment.
   const recordLatencySeconds = levels.recordLatencySeconds ?? 0;
-  const bleedDelaySeconds = backingBuffer
-    ? recordLatencySeconds +
-      (estimateBleedDelaySeconds(
+  const bleedExtra = backingBuffer
+    ? estimateBleedDelaySeconds(
         micBuffer.getChannelData(0),
         micBuffer.sampleRate,
         backingBuffer.getChannelData(0),
         backingBuffer.sampleRate,
         backingStartOffsetSeconds - recordLatencySeconds,
-      ) ?? 0)
-    : 0;
+      )
+    : null;
+  const bleedDelaySeconds = backingBuffer ? recordLatencySeconds + (bleedExtra ?? 0) : 0;
+  const bleedSeconds = bleedExtra == null ? null : bleedDelaySeconds;
   if (cleanBuffer) micBuffer = cleanBuffer;
   micBuffer = await bandLimitVocal(micBuffer);
   if (!cleanBuffer) {
@@ -353,7 +358,7 @@ export async function prepareStems(
     const backing = backingBuffer
       ? alignBacking(backingBuffer, vocal.length, backingStartOffsetSeconds, bleedDelaySeconds)
       : null;
-    return { vocal, backing };
+    return { vocal, backing, bleedSeconds };
   }
 
   // Analyze this take before touching it — the gate threshold and the auto-leveling gain below
@@ -461,7 +466,7 @@ export async function prepareStems(
   const backing = backingBuffer
     ? alignBacking(backingBuffer, vocal.length, backingStartOffsetSeconds, bleedDelaySeconds)
     : null;
-  return { vocal, backing };
+  return { vocal, backing, bleedSeconds };
 }
 
 /** prepareStems, summed into the one finished file record.tsx and Fix a Section upload. */

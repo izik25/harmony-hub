@@ -36,18 +36,52 @@ const MAX_LATE_SECONDS = 0.8;
  * lag curve before it's trusted as real bleed rather than coincidental similarity. */
 const MIN_PEAK_Z = 9;
 
-/** Block-average decimation — doubles as a crude anti-alias lowpass. Indices outside the source
- * read as silence. */
+/** Taps per input sample of decimation factor in the anti-alias filter (each side of center). */
+const FIR_HALF_PER_FACTOR = 8;
+
+/** Windowed-sinc lowpass at 0.45 of the output rate (Blackman window), normalized to unity gain. */
+function decimationFilter(factor: number): Float32Array {
+  const half = FIR_HALF_PER_FACTOR * factor;
+  const taps = new Float32Array(2 * half + 1);
+  const cutoff = 0.45 / factor; // cycles per input sample
+  let sum = 0;
+  for (let n = -half; n <= half; n++) {
+    const x = 2 * cutoff * n;
+    const sinc = n === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x);
+    const w = (n + half) / (2 * half);
+    const blackman = 0.42 - 0.5 * Math.cos(2 * Math.PI * w) + 0.08 * Math.cos(4 * Math.PI * w);
+    taps[n + half] = 2 * cutoff * sinc * blackman;
+    sum += taps[n + half];
+  }
+  for (let i = 0; i < taps.length; i++) taps[i] /= sum;
+  return taps;
+}
+
+/**
+ * Lowpass-filtered decimation; indices outside the source read as silence. A plain block average
+ * (what this was) lets most of 4-24kHz fold back into the 0-4kHz band the analysis reads: on a
+ * 48kHz take that aliasing buried faint headphone bleed, so a take with bleed the analysis finds at
+ * a proper 8kHz (z=14, 2026-12-23) came back "none" in the app, and Studio fell back on the record
+ * page's latency, about 200ms short on the owner's phone.
+ */
 function decimate(data: Float32Array, startSample: number, outLength: number, factor: number) {
   const out = new Float32Array(outLength);
-  for (let i = 0; i < outLength; i++) {
-    const s0 = startSample + i * factor;
-    let sum = 0;
-    for (let j = 0; j < factor; j++) {
-      const idx = s0 + j;
-      if (idx >= 0 && idx < data.length) sum += data[idx];
+  if (factor === 1) {
+    for (let i = 0; i < outLength; i++) {
+      const idx = startSample + i;
+      out[i] = idx >= 0 && idx < data.length ? data[idx] : 0;
     }
-    out[i] = sum / factor;
+    return out;
+  }
+  const taps = decimationFilter(factor);
+  const half = (taps.length - 1) >> 1;
+  for (let i = 0; i < outLength; i++) {
+    const center = startSample + i * factor;
+    const lo = Math.max(0, center - half);
+    const hi = Math.min(data.length - 1, center + half);
+    let acc = 0;
+    for (let idx = lo; idx <= hi; idx++) acc += data[idx] * taps[idx - center + half];
+    out[i] = acc;
   }
   return out;
 }
