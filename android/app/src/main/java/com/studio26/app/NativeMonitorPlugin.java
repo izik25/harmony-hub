@@ -1,6 +1,8 @@
 package com.studio26.app;
 
 import android.Manifest;
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
@@ -19,9 +21,11 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import java.io.File;
+import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -40,7 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class NativeMonitorPlugin extends Plugin {
 
     /** What the site checks before using anything past the monitor. */
-    private static final int ENGINE_VERSION = 5;
+    private static final int ENGINE_VERSION = 6;
 
     static {
         System.loadLibrary("native-monitor");
@@ -217,6 +221,62 @@ public class NativeMonitorPlugin extends Plugin {
     public void stop(PluginCall call) {
         nativeMonitor(false, 1f);
         call.resolve();
+    }
+
+    /**
+     * Why the app's last run ended, from Android itself (API 30+): a crash, a native crash or an
+     * ANR shows up here on the next start, with the readable text of its trace (a native crash's
+     * tombstone is binary; its function names and messages are pulled out as text).
+     */
+    @PluginMethod
+    public void lastExit(PluginCall call) {
+        JSObject ret = new JSObject();
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            try {
+                ActivityManager am = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
+                List<ApplicationExitInfo> list = am.getHistoricalProcessExitReasons(null, 0, 1);
+                if (!list.isEmpty()) {
+                    ApplicationExitInfo i = list.get(0);
+                    ret.put("reason", i.getReason());
+                    ret.put("description", i.getDescription());
+                    ret.put("timestamp", i.getTimestamp());
+                    ret.put("status", i.getStatus());
+                    ret.put("importance", i.getImportance());
+                    int r = i.getReason();
+                    if (r == ApplicationExitInfo.REASON_CRASH_NATIVE || r == ApplicationExitInfo.REASON_ANR || r == ApplicationExitInfo.REASON_CRASH) {
+                        ret.put("trace", readableTrace(i));
+                    }
+                }
+            } catch (Exception e) {
+                ret.put("error", String.valueOf(e));
+            }
+        }
+        call.resolve(ret);
+    }
+
+    private static String readableTrace(ApplicationExitInfo info) {
+        StringBuilder out = new StringBuilder();
+        try (InputStream in = info.getTraceInputStream()) {
+            if (in == null) return "";
+            StringBuilder run = new StringBuilder();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0 && out.length() < 2600) {
+                for (int k = 0; k < n; k++) {
+                    int c = buf[k] & 0xff;
+                    if (c >= 32 && c < 127) {
+                        run.append((char) c);
+                    } else {
+                        if (run.length() >= 5) out.append(run).append(" | ");
+                        run.setLength(0);
+                    }
+                }
+            }
+            if (run.length() >= 5) out.append(run);
+        } catch (Exception e) {
+            out.append(e);
+        }
+        return out.length() > 2600 ? out.substring(0, 2600) : out.toString();
     }
 
     @PluginMethod

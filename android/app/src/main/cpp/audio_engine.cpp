@@ -486,6 +486,13 @@ void closeLocked() {
 
 bool isOpenLocked() { return gInput && gOutput; }
 
+// OboeExtensions::isMMapUsed hands the stream's AAudio handle to AAudio: never call it on a stream
+// that isn't AAudio (a null handle there is a crash).
+bool mmapUsed(oboe::AudioStream *s) {
+    return s && s->getAudioApi() == oboe::AudioApi::AAudio &&
+           oboe::OboeExtensions::isMMapUsed(s);
+}
+
 bool openInputLocked(int sampleRate, int deviceId, oboe::InputPreset preset) {
     oboe::AudioStreamBuilder in;
     in.setDirection(oboe::Direction::Input)
@@ -505,7 +512,9 @@ bool openInputLocked(int sampleRate, int deviceId, oboe::InputPreset preset) {
 // One way of asking for the output stream. Android can refuse the fast path (an output with
 // spatial audio or a Samsung sound effect on it, fast slots taken by another app or the WebView)
 // and then quietly hands out its ordinary 20ms mixer, ~85ms mic-to-ears on the owner's phone
-// against ~32ms on the fast one. Each variant is another honest way to ask.
+// against ~32ms on the fast one. Each variant is another honest way to ask. All of them AAudio:
+// OpenSL ES claims the fast path whether it got it or not, gives no timestamps the take can be
+// placed by, and app 1.5 crashed on it.
 bool openOutputLocked(int variant) {
     auto self = gEngineHolder;
     oboe::AudioStreamBuilder out;
@@ -521,7 +530,6 @@ bool openOutputLocked(int variant) {
         ->setIsContentSpatialized(true)
         ->setDataCallback(self)
         ->setErrorCallback(self);
-    if (variant == 3) out.setAudioApi(oboe::AudioApi::OpenSLES);
     oboe::Result r = out.openStream(gOutput);
     if (r != oboe::Result::OK) {
         LOGW("output open failed (variant %d): %s", variant, oboe::convertToText(r));
@@ -537,7 +545,7 @@ bool openLocked() {
 
     // The first variant that gets the fast path; if none does, the first one again.
     int got = -1;
-    for (int v = 0; v < 4 && got < 0; v++) {
+    for (int v = 0; v < 3 && got < 0; v++) {
         if (v == 1) std::this_thread::sleep_for(std::chrono::milliseconds(150));  // a slot freeing up
         if (!openOutputLocked(v)) continue;
         if (gOutput->getPerformanceMode() == oboe::PerformanceMode::LowLatency) {
@@ -586,9 +594,9 @@ bool openLocked() {
     LOGI("running: %d Hz, burst %d, in %s mmap=%d, out %s mmap=%d", rate,
          gOutput->getFramesPerBurst(),
          gInput->getSharingMode() == oboe::SharingMode::Exclusive ? "exclusive" : "shared",
-         oboe::OboeExtensions::isMMapUsed(gInput.get()),
+         mmapUsed(gInput.get()),
          gOutput->getSharingMode() == oboe::SharingMode::Exclusive ? "exclusive" : "shared",
-         oboe::OboeExtensions::isMMapUsed(gOutput.get()));
+         mmapUsed(gOutput.get()));
     return true;
 }
 
@@ -806,8 +814,8 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(nativeInfo)(JNIEnv *env, jclass) {
         open ? (double) gOutput->getSampleRate() : -1,
         open ? (gInput->getSharingMode() == oboe::SharingMode::Exclusive ? 1.0 : 0.0) : -1,
         open ? (gOutput->getSharingMode() == oboe::SharingMode::Exclusive ? 1.0 : 0.0) : -1,
-        open ? (oboe::OboeExtensions::isMMapUsed(gInput.get()) ? 1.0 : 0.0) : -1,
-        open ? (oboe::OboeExtensions::isMMapUsed(gOutput.get()) ? 1.0 : 0.0) : -1,
+        open ? (mmapUsed(gInput.get()) ? 1.0 : 0.0) : -1,
+        open ? (mmapUsed(gOutput.get()) ? 1.0 : 0.0) : -1,
         open ? (gInput->getPerformanceMode() == oboe::PerformanceMode::LowLatency ? 1.0 : 0.0) : -1,
         open ? (gOutput->getPerformanceMode() == oboe::PerformanceMode::LowLatency ? 1.0 : 0.0) : -1,
         open ? (double) gOutput->getFramesPerBurst() : -1,

@@ -64,6 +64,7 @@ type NativeAudioPlugin = {
   audioRoute(): Promise<AudioRoute>;
   ensureMic(): Promise<{ granted: boolean }>;
   clock(): Promise<{ seconds: number }>;
+  lastExit(): Promise<{ reason?: number; timestamp?: number; [key: string]: unknown }>;
   addListener(event: "routeChange", cb: (route: AudioRoute) => void): Promise<unknown>;
 };
 
@@ -78,7 +79,8 @@ export function hasNativeMonitor(): boolean {
 let versionPromise: Promise<number> | null = null;
 /** The app's engine version: 0 in a browser, 1 for an app with only the monitor, 2 with native
  * takes, 3 with native headphone detection and the page's own mic capture left out, 4 with the
- * steered monitor buffer and the voice leveller, 5 retrying for the fast output path. */
+ * steered monitor buffer and the voice leveller, 5 retrying for the fast output path, 6 reporting
+ * its own crashes. */
 export function nativeEngineVersion(): Promise<number> {
   if (!hasNativeMonitor()) return Promise.resolve(0);
   versionPromise ??= NativeAudio.getInfo()
@@ -106,6 +108,22 @@ export async function nativeOwnsMic(): Promise<boolean> {
 export async function nativeAudioRoute(): Promise<AudioRoute | null> {
   if (!(await nativeOwnsMic())) return null;
   return NativeAudio.audioRoute().catch(() => null);
+}
+
+// A crash or ANR of the app's last run (Android keeps the reason and trace) goes to the server log
+// once, on the next start: the phone isn't on a cable, so this is the only way to see one.
+const CRASH_REASONS = new Set([4, 5, 6]); // ApplicationExitInfo REASON_CRASH, _CRASH_NATIVE, _ANR
+const EXIT_SEEN_KEY = "studio26.lastExitReported";
+if (typeof window !== "undefined" && hasNativeMonitor()) {
+  nativeEngineVersion().then(async (version) => {
+    if (version < 6) return;
+    const exit = await NativeAudio.lastExit().catch(() => null);
+    if (!exit?.timestamp || !CRASH_REASONS.has(exit.reason ?? -1)) return;
+    const seen = Number(localStorage.getItem(EXIT_SEEN_KEY) ?? 0);
+    if (exit.timestamp <= seen) return;
+    localStorage.setItem(EXIT_SEEN_KEY, String(exit.timestamp));
+    await sendAudioDiagnostics("exit", { exit });
+  });
 }
 
 // Plugging or pulling headphones reaches the page as the devicechange it already listens for.
