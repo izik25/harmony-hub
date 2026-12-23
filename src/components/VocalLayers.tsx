@@ -347,19 +347,24 @@ export function useVocalLayers({
   const monitorRef = useRef<LiveMonitor | null>(null);
   const liveFxRef = useRef(liveFx);
   liveFxRef.current = liveFx;
+  const phaseNowRef = useRef(phase);
+  phaseNowRef.current = phase;
   useEffect(() => {
     if (!monitorOn) return;
     let cancelled = false;
     let stream: MediaStream | undefined;
     let handle: LiveMonitor | undefined;
     let last = "";
-    const tuningNow = (): LiveTuning =>
-      liveTuningFromMap(
+    const tuningNow = (): LiveTuning => ({
+      ...liveTuningFromMap(
         scaleRef.current.scaleMap,
         transportRef.current.position(),
         keyFitRef.current?.shift ?? null,
         scaleRef.current.referenceA4,
-      );
+      ),
+      // Pitch correction only while the song plays under the layer (see LiveTuning).
+      idle: phaseNowRef.current !== "recording",
+    });
     (async () => {
       const s = await navigator.mediaDevices.getUserMedia({ audio: MIC_CONSTRAINTS });
       if (cancelled) {
@@ -373,7 +378,7 @@ export function useVocalLayers({
     })().catch(() => {}); // the monitor is optional: the layer records either way
     const id = window.setInterval(() => {
       const tuning = tuningNow();
-      const key = `${tuning.a4}|${tuning.pcs?.join() ?? "all"}`;
+      const key = `${tuning.a4}|${tuning.idle}|${tuning.pcs?.join() ?? "all"}`;
       if (key === last) return;
       last = key;
       handle?.setTuning(tuning);

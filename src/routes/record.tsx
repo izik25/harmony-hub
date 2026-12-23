@@ -847,15 +847,24 @@ function RecordPage() {
   useEffect(() => {
     if (!monitorLive) return;
     const update = () => {
-      const next = liveTuningAt(trackScale, videoRef.current?.currentTime ?? 0, pitchSemitones);
+      const next = {
+        ...liveTuningAt(trackScale, videoRef.current?.currentTime ?? 0, pitchSemitones),
+        // Pitch correction only while the playback runs (see LiveTuning).
+        idle: phase !== "recording",
+      };
       setLiveTuning((prev) =>
-        prev && prev.a4 === next.a4 && prev.pcs?.join() === next.pcs?.join() ? prev : next,
+        prev &&
+        prev.a4 === next.a4 &&
+        prev.idle === next.idle &&
+        prev.pcs?.join() === next.pcs?.join()
+          ? prev
+          : next,
       );
     };
     update();
     const id = window.setInterval(update, 400);
     return () => window.clearInterval(id);
-  }, [monitorLive, trackScale, pitchSemitones]);
+  }, [monitorLive, trackScale, pitchSemitones, phase]);
   const { stream, resumeAudio, micOpen } = useMicLevels(
     monitorActive,
     monitorLive,

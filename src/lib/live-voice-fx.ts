@@ -41,8 +41,11 @@ export const LIVE_FX: Record<LiveFxId, FxParams> = {
 };
 
 /** The notes to tune toward: pitch classes (C = 0) in use right now, or null for every semitone;
- * and the A4 the music is tuned to. */
-export type LiveTuning = { pcs: readonly number[] | null; a4: number };
+ * and the A4 the music is tuned to. `idle`: no music is playing (the stage before a take, a count-in,
+ * a pause) — there's nothing to be in tune with, so the voice isn't pitch-corrected at all then,
+ * only coloured by the effect's EQ and plate. Pulling a speaking or warming-up voice onto notes
+ * that aren't sounding was heard as the voice being bent out of shape before the song even began. */
+export type LiveTuning = { pcs: readonly number[] | null; a4: number; idle?: boolean };
 
 const WORKLET_SOURCE = `
 class LiveTuneProcessor extends AudioWorkletProcessor {
@@ -313,7 +316,7 @@ export function createLiveVoiceFx(
       retune: p.retune,
       pcs: tuning.pcs,
       a4: tuning.a4,
-      active: fx !== "off" && p.tune > 0,
+      active: fx !== "off" && p.tune > 0 && !tuning.idle,
     });
   };
 
