@@ -65,6 +65,7 @@ import { logout } from "@/functions/auth";
 import { formatCount } from "@/lib/mock-data";
 import { shareContent } from "@/lib/share";
 import { DRAFT_TTL_DAYS, draftDaysLeft } from "@/lib/drafts";
+import { BLANK_POSTER } from "@/lib/video-poster";
 
 const tabs = ["videos", "songs", "covers", "drafts", "live", "competitions", "about"] as const;
 
@@ -495,7 +496,7 @@ export function ProfileView({ handle }: { handle: string }) {
                 {p.videoUrl ? (
                   <video
                     src={p.videoUrl}
-                    poster={p.coverUrl || undefined}
+                    poster={p.coverUrl || BLANK_POSTER}
                     muted
                     playsInline
                     preload="metadata"

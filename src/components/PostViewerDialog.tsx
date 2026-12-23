@@ -3,6 +3,7 @@ import { X, MoreVertical } from "lucide-react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { PostCoverBg } from "@/components/PostCoverBg";
 import type { listUserPosts } from "@/functions/profile";
+import { BLANK_POSTER } from "@/lib/video-poster";
 
 type PostRow = Awaited<ReturnType<typeof listUserPosts>>[number];
 
@@ -37,7 +38,7 @@ export function PostViewerDialog({
               <video
                 key={post.id}
                 src={post.videoUrl}
-                poster={post.coverUrl || undefined}
+                poster={post.coverUrl || BLANK_POSTER}
                 controls
                 autoPlay
                 playsInline

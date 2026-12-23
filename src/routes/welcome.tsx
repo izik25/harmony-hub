@@ -28,6 +28,7 @@ import { PostCoverBg } from "@/components/PostCoverBg";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { formatCount } from "@/lib/mock-data";
 import { listPublicFeed, type FeedPostDTO } from "@/functions/posts";
+import { BLANK_POSTER } from "@/lib/video-poster";
 
 export const Route = createFileRoute("/welcome")({
   component: WelcomePage,
@@ -301,6 +302,7 @@ function PublicFeedItem({
           <video
             ref={audioRef as RefObject<HTMLVideoElement>}
             src={post.videoUrl}
+            poster={post.coverUrl || BLANK_POSTER}
             loop
             muted={muted}
             playsInline

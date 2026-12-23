@@ -16,8 +16,9 @@ import type { i18n as I18nInstance } from "i18next";
 import appCss from "../styles.css?url";
 import { getCurrentUser } from "../functions/auth";
 import { detectServerLanguage } from "../functions/locale";
-import i18n, { isRTL, reconcileClientLanguage } from "../lib/i18n";
+import i18n, { isRTL, loadLanguage, reconcileClientLanguage } from "../lib/i18n";
 import { Toaster } from "../components/ui/sonner";
+import { BLANK_POSTER_SCRIPT } from "../lib/video-poster";
 import { DirectionProvider } from "@radix-ui/react-direction";
 
 const PUBLIC_PATHS = new Set(["/login", "/signup", "/welcome"]);
@@ -84,6 +85,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     // different languages) mutating it directly races and can bake the wrong language's text
     // into a response's SSR output, which then fails to hydrate on the client.
     const lang = typeof document === "undefined" ? await detectServerLanguage() : undefined;
+    // Only English is built in; the page's own language is fetched before it renders.
+    if (lang) await loadLanguage(lang);
 
     const user = await getCurrentUser();
     context.queryClient.setQueryData(["currentUser"], user);
@@ -151,6 +154,7 @@ function RootShell({ children }: { children: ReactNode }) {
     >
       <head>
         <HeadContent />
+        <script dangerouslySetInnerHTML={{ __html: BLANK_POSTER_SCRIPT }} />
       </head>
       <body>
         <I18nextProvider i18n={requestI18n}>{children}</I18nextProvider>

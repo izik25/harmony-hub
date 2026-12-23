@@ -46,6 +46,7 @@ import {
 } from "@/functions/posts";
 import { listGiftCatalog, sendGift } from "@/functions/wallet";
 import { useViewTracker } from "@/hooks/use-view-tracker";
+import { BLANK_POSTER } from "@/lib/video-poster";
 
 export const Route = createFileRoute("/")({
   component: HomePage,
@@ -370,6 +371,7 @@ function FeedItem({
           <video
             ref={audioRef as RefObject<HTMLVideoElement>}
             src={post.videoUrl}
+            poster={post.coverUrl || BLANK_POSTER}
             loop
             muted={muted}
             playsInline
