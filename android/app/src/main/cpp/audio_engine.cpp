@@ -181,6 +181,7 @@ public:
     std::atomic<float> micRms{0};
     std::atomic<float> monitorLift{1};
     std::atomic<int> monitorCushion{0};
+    std::atomic<int> outputVariant{0};  // which openOutputLocked variant got the fast path; -1 none
     // A pair (mic frame index, output frame index) the monitor just joined: the mic frame that
     // went out as that output frame. Both stream timestamps turn it into the real mic-to-ears
     // delay (monitorLatencyLocked).
@@ -501,27 +502,54 @@ bool openInputLocked(int sampleRate, int deviceId, oboe::InputPreset preset) {
     return in.openStream(gInput) == oboe::Result::OK;
 }
 
-bool openLocked() {
-    closeLocked();
-    Engine &e = engine();
+// One way of asking for the output stream. Android can refuse the fast path (an output with
+// spatial audio or a Samsung sound effect on it, fast slots taken by another app or the WebView)
+// and then quietly hands out its ordinary 20ms mixer, ~85ms mic-to-ears on the owner's phone
+// against ~32ms on the fast one. Each variant is another honest way to ask.
+bool openOutputLocked(int variant) {
     auto self = gEngineHolder;
-
     oboe::AudioStreamBuilder out;
     out.setDirection(oboe::Direction::Output)
         ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
         ->setSharingMode(oboe::SharingMode::Exclusive)
         ->setFormat(oboe::AudioFormat::Float)
         ->setChannelCount(oboe::ChannelCount::Stereo)
-        ->setUsage(oboe::Usage::Media)
+        ->setUsage(variant == 2 ? oboe::Usage::Game : oboe::Usage::Media)
         ->setContentType(oboe::ContentType::Music)
+        // Spatial audio runs on its own slow mixer: never for the singer's own voice.
+        ->setSpatializationBehavior(oboe::SpatializationBehavior::Never)
+        ->setIsContentSpatialized(true)
         ->setDataCallback(self)
         ->setErrorCallback(self);
+    if (variant == 3) out.setAudioApi(oboe::AudioApi::OpenSLES);
     oboe::Result r = out.openStream(gOutput);
     if (r != oboe::Result::OK) {
-        LOGW("output open failed: %s", oboe::convertToText(r));
+        LOGW("output open failed (variant %d): %s", variant, oboe::convertToText(r));
         gOutput.reset();
         return false;
     }
+    return true;
+}
+
+bool openLocked() {
+    closeLocked();
+    Engine &e = engine();
+
+    // The first variant that gets the fast path; if none does, the first one again.
+    int got = -1;
+    for (int v = 0; v < 4 && got < 0; v++) {
+        if (v == 1) std::this_thread::sleep_for(std::chrono::milliseconds(150));  // a slot freeing up
+        if (!openOutputLocked(v)) continue;
+        if (gOutput->getPerformanceMode() == oboe::PerformanceMode::LowLatency) {
+            got = v;
+        } else {
+            LOGW("output variant %d: no fast path (burst %d)", v, gOutput->getFramesPerBurst());
+            gOutput->close();
+            gOutput.reset();
+        }
+    }
+    if (got < 0 && !openOutputLocked(0)) return false;
+    e.outputVariant.store(got);
 
     // The phone's own mic first: a USB-C or Bluetooth headset's mic runs through a much slower
     // path than the built-in one. VoicePerformance is Android's source for live monitoring (low
@@ -547,7 +575,7 @@ bool openLocked() {
     e.monitorDropped.store(0);
     e.monitorStarved.store(0);
 
-    r = gInput->requestStart();
+    oboe::Result r = gInput->requestStart();
     if (r == oboe::Result::OK) r = gOutput->requestStart();
     if (r != oboe::Result::OK) {
         LOGW("start failed: %s", oboe::convertToText(r));
@@ -772,7 +800,7 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(nativeInfo)(JNIEnv *env, jclass) {
     Engine &e = engine();
     const bool open = isOpenLocked();
     auto xr = open ? gOutput->getXRunCount() : oboe::ResultWithValue<int32_t>(oboe::Result::ErrorNull);
-    double v[24] = {
+    double v[25] = {
         streamLatencyMs(gInput),
         streamLatencyMs(gOutput),
         open ? (double) gOutput->getSampleRate() : -1,
@@ -797,9 +825,10 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(nativeInfo)(JNIEnv *env, jclass) {
         (double) e.micRms.load(),
         (double) e.monitorLift.load(),
         (double) e.monitorCushion.load(),
+        (double) e.outputVariant.load(),
     };
-    jdoubleArray arr = env->NewDoubleArray(24);
-    env->SetDoubleArrayRegion(arr, 0, 24, v);
+    jdoubleArray arr = env->NewDoubleArray(25);
+    env->SetDoubleArrayRegion(arr, 0, 25, v);
     return arr;
 }
 
