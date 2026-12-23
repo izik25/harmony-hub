@@ -12,9 +12,14 @@ import type { ScaleMap } from "./pitch-correct";
  * detects the voice's pitch (YIN on a 12kHz copy, every 8ms) and shifts it with a delay-line
  * shifter whose read head runs a little faster or slower than the write head and, when it drifts
  * too far, jumps by exactly one pitch period under a short crossfade — a splice a periodic voice
- * can't hear. That costs a couple of milliseconds plus half a pitch period (~2-6ms for most
- * voices), where a window-based shifter would cost 30-60ms. With the effect off, the voice
- * bypasses the worklet entirely and the monitor is exactly as fast as before.
+ * can't hear. That costs a couple of milliseconds plus up to a pitch period (1-9ms for most
+ * voices), where a window-based shifter would cost 30-60ms.
+ *
+ * Only Hard Tune runs it. On wired headphones the owner still heard themselves late while singing
+ * (2026-12-23), and Studio — the default — added those 1-9ms the moment the song started (its
+ * tuning waits for the music). Natural and Studio are now EQ and plate only, both plain IIR filters
+ * on the direct voice, so they're as fast as Dry; the take is tuned in Studio afterwards anyway.
+ * Hard Tune keeps it: the robot sound is something the singer has to hear to perform.
  */
 
 export type LiveFxId = "off" | "natural" | "studio" | "hard";
@@ -35,8 +40,9 @@ type FxParams = {
 
 export const LIVE_FX: Record<LiveFxId, FxParams> = {
   off: { tune: 0, retune: 0.05, reverb: 0, rt60: 1.2, presenceDb: 0, airDb: 0 },
-  natural: { tune: 0.6, retune: 0.08, reverb: 0.16, rt60: 1.3, presenceDb: 1, airDb: 1 },
-  studio: { tune: 0.9, retune: 0.025, reverb: 0.26, rt60: 1.7, presenceDb: 2.5, airDb: 2.5 },
+  // No tuning (see above): the voice reaches the ears without passing the shifter.
+  natural: { tune: 0, retune: 0.08, reverb: 0.16, rt60: 1.3, presenceDb: 1, airDb: 1 },
+  studio: { tune: 0, retune: 0.025, reverb: 0.26, rt60: 1.7, presenceDb: 2.5, airDb: 2.5 },
   hard: { tune: 1, retune: 0.001, reverb: 0.2, rt60: 1.4, presenceDb: 2, airDb: 2 },
 };
 
@@ -298,6 +304,9 @@ export function createLiveVoiceFx(
 
   let graph: {
     tune: AudioWorkletNode;
+    /** The voice into the EQ straight, or through the shifter — one of the two is open. */
+    direct: GainNode;
+    tuned: GainNode;
     presence: BiquadFilterNode;
     air: BiquadFilterNode;
     wetDry: GainNode;
@@ -326,6 +335,9 @@ export function createLiveVoiceFx(
     dry.gain.setTargetAtTime(on ? 0 : 1, t, XFADE / 3);
     if (!graph) return;
     const p = LIVE_FX[fx];
+    const tuneOn = on && p.tune > 0;
+    graph.direct.gain.setTargetAtTime(tuneOn ? 0 : 1, t, XFADE / 3);
+    graph.tuned.gain.setTargetAtTime(tuneOn ? 1 : 0, t, XFADE / 3);
     graph.wetDry.gain.setTargetAtTime(on ? 1 : 0, t, XFADE / 3);
     graph.presence.gain.setTargetAtTime(p.presenceDb, t, XFADE);
     graph.air.gain.setTargetAtTime(p.airDb, t, XFADE);
@@ -366,11 +378,17 @@ export function createLiveVoiceFx(
       const convolver = ctx.createConvolver();
       const rt60 = LIVE_FX[fx === "off" ? "studio" : fx].rt60;
       convolver.buffer = generateImpulseResponse(ctx, rt60, 0.03);
-      input.connect(tune);
-      tune.connect(presence).connect(air);
+      const tuneOn = LIVE_FX[fx].tune > 0;
+      const direct = ctx.createGain();
+      direct.gain.value = tuneOn ? 0 : 1;
+      const tuned = ctx.createGain();
+      tuned.gain.value = tuneOn ? 1 : 0;
+      input.connect(direct).connect(presence);
+      input.connect(tune).connect(tuned).connect(presence);
+      presence.connect(air);
       air.connect(wetDry).connect(output);
       air.connect(send).connect(sendHighpass).connect(convolver).connect(wetDry);
-      graph = { tune, presence, air, wetDry, send, sendHighpass, convolver, rt60 };
+      graph = { tune, direct, tuned, presence, air, wetDry, send, sendHighpass, convolver, rt60 };
       apply();
     })
     .catch(() => {
@@ -393,6 +411,7 @@ export function createLiveVoiceFx(
         dry.disconnect();
         if (graph) {
           input.disconnect(graph.tune);
+          input.disconnect(graph.direct);
           for (const node of Object.values(graph)) {
             if (node instanceof AudioNode) node.disconnect();
           }

@@ -489,8 +489,8 @@ export const it = {
     studio: "Studio",
     hard: "Hard Tune",
     offHint: "La tua voce così com'è, con il minimo ritardo.",
-    naturalHint: "Una leggera correzione verso le note della canzone e un tocco d'ambiente.",
-    studioHint: "Intonata, brillante e con riverbero: come una voce finita.",
+    naturalHint: "Un tocco di calore e d'ambiente, senza ritardo aggiunto.",
+    studioHint: "Brillante e con riverbero, come una voce finita, senza ritardo aggiunto.",
     hardHint: "Il suono autotune robotico, a scalini.",
     cleanNote:
       "Lo sentono solo le cuffie: la take viene registrata pulita, e lo Studio la intona e la masterizza dopo.",

@@ -485,8 +485,8 @@ export const tr = {
     studio: "Stüdyo",
     hard: "Hard Tune",
     offHint: "Sesin olduğu gibi, en az gecikmeyle.",
-    naturalHint: "Şarkının notalarına hafif bir akort ve biraz oda havası.",
-    studioHint: "Akortlu, parlak ve reverbli — bitmiş bir vokal gibi.",
+    naturalHint: "Biraz sıcaklık ve oda havası, ek gecikme olmadan.",
+    studioHint: "Parlak ve reverbli, bitmiş bir vokal gibi — ek gecikme olmadan.",
     hardHint: "Robotik, basamaklı autotune sesi.",
     cleanNote:
       "Bunu yalnızca kulaklığın duyar — kayıt temiz alınır, Stüdyo sonra akort eder ve masterlar.",

@@ -524,8 +524,8 @@ const en = {
     studio: "Studio",
     hard: "Hard Tune",
     offHint: "Your voice as it is, with the least delay.",
-    naturalHint: "A light pull toward the song's notes and a touch of room.",
-    studioHint: "Tuned, bright and in a plate — like a finished vocal.",
+    naturalHint: "A touch of warmth and room, with no added delay.",
+    studioHint: "Bright and in a plate, like a finished vocal — with no added delay.",
     hardHint: "The robotic, stepped autotune sound.",
     cleanNote:
       "Only your headphones hear it — the take records clean, and Studio tunes and masters it after.",
@@ -1580,8 +1580,8 @@ const he = {
     studio: "סטודיו",
     hard: "הארד טיון",
     offHint: "הקול שלכם כמו שהוא, עם הכי מעט השהיה.",
-    naturalHint: "כיוון עדין לתווים של השיר ונגיעה של חדר.",
-    studioHint: "מכוון, בהיר ועם ריוורב — כמו שירה גמורה.",
+    naturalHint: "נגיעה של חום וחדר, בלי השהיה נוספת.",
+    studioHint: "בהיר ועם ריוורב, כמו שירה גמורה — בלי השהיה נוספת.",
     hardHint: "סאונד האוטוטיון הרובוטי והמדורג.",
     cleanNote:
       "רק האוזניות שומעות את זה — הטייק נשמר נקי, והסטודיו מכוון ומבצע לו מאסטרינג אחר כך.",
@@ -2635,8 +2635,8 @@ const ar = {
     studio: "استوديو",
     hard: "أوتوتيون حاد",
     offHint: "صوتك كما هو، بأقل تأخير.",
-    naturalHint: "ضبط خفيف نحو نغمات الأغنية ولمسة من صدى الغرفة.",
-    studioHint: "مضبوط ولامع مع صدى — كغناء مكتمل.",
+    naturalHint: "لمسة من الدفء وصدى الغرفة، دون تأخير إضافي.",
+    studioHint: "لامع مع صدى، كغناء مكتمل — دون تأخير إضافي.",
     hardHint: "صوت الأوتوتيون الآلي المتدرّج.",
     cleanNote:
       "تسمعه السماعات فقط — يُسجَّل الأداء نظيفًا، ثم يضبطه الاستوديو ويُجري له الماسترينغ.",

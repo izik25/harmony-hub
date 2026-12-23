@@ -489,8 +489,8 @@ export const fr = {
     studio: "Studio",
     hard: "Hard Tune",
     offHint: "Ta voix telle quelle, avec le moins de latence.",
-    naturalHint: "Un léger recalage vers les notes de la chanson et une touche de pièce.",
-    studioHint: "Accordée, brillante et avec réverb — comme une voix finie.",
+    naturalHint: "Une touche de chaleur et de pièce, sans latence ajoutée.",
+    studioHint: "Brillante et avec réverb, comme une voix finie — sans latence ajoutée.",
     hardHint: "Le son autotune robotique, en escalier.",
     cleanNote:
       "Seul ton casque l'entend : la prise est enregistrée propre, et le Studio l'accorde et la masterise ensuite.",

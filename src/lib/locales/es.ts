@@ -488,8 +488,8 @@ export const es = {
     studio: "Estudio",
     hard: "Hard Tune",
     offHint: "Tu voz tal cual, con el menor retraso.",
-    naturalHint: "Un ligero ajuste hacia las notas de la canción y un toque de sala.",
-    studioHint: "Afinada, brillante y con reverb — como una voz terminada.",
+    naturalHint: "Un toque de calidez y de sala, sin retraso añadido.",
+    studioHint: "Brillante y con reverb, como una voz terminada — sin retraso añadido.",
     hardHint: "El sonido robótico y escalonado del autotune.",
     cleanNote:
       "Solo lo oyes en los auriculares: la toma se graba limpia y el Estudio la afina y masteriza después.",

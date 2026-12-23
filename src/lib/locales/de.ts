@@ -487,8 +487,8 @@ export const de = {
     studio: "Studio",
     hard: "Hard Tune",
     offHint: "Deine Stimme, wie sie ist – mit der geringsten Verzögerung.",
-    naturalHint: "Ein leichter Zug zu den Tönen des Songs und ein Hauch Raum.",
-    studioHint: "Gestimmt, brillant und mit Hall – wie ein fertiger Gesang.",
+    naturalHint: "Ein Hauch Wärme und Raum, ohne zusätzliche Verzögerung.",
+    studioHint: "Brillant und mit Hall, wie ein fertiger Gesang – ohne zusätzliche Verzögerung.",
     hardHint: "Der roboterhafte, stufige Autotune-Sound.",
     cleanNote:
       "Nur deine Kopfhörer hören das – der Take wird sauber aufgenommen, und das Studio stimmt und mastert ihn danach.",
