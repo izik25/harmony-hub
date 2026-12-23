@@ -2975,9 +2975,6 @@ function RangeScrubber({
 // `<video>` element every tick (via drawImage), so unlike a second video element it can never
 // drift out of sync with whatever the real one is currently doing (playing, paused, mid-scrub).
 // Throttled well below the visible video's own frame rate since it's purely decorative.
-// Width the backdrop is drawn at, in canvas pixels; CSS stretches it over the screen.
-const BACKDROP_PX = 24;
-
 function BlurredVideoBackdrop({
   videoRef,
 }: {
@@ -3002,13 +2999,13 @@ function BlurredVideoBackdrop({
       const video = videoRef.current;
       if (!video || video.readyState < 2 || !video.videoWidth) return;
 
-      // Drawn tiny (BACKDROP_PX across) and stretched by CSS: the bilinear scale-up is itself the
-      // blur, plus a light CSS blur to smooth the blocks. It used to be drawn at full screen
-      // resolution through a 36px canvas blur filter 12 times a second, heavy work for a phone
-      // while it's also capturing and playing audio, for a purely decorative layer.
+      // Full screen resolution through a 36px canvas blur. A 2026-12-23 attempt drew it 24px wide
+      // and stretched it to save phone CPU for the monitor; it looked worse and did nothing for
+      // the latency, so it's back as it was.
+      const dpr = window.devicePixelRatio || 1;
       const rect = canvas.getBoundingClientRect();
-      const w = BACKDROP_PX;
-      const h = Math.max(1, Math.round((BACKDROP_PX * rect.height) / Math.max(1, rect.width)));
+      const w = Math.max(1, Math.round(rect.width * dpr));
+      const h = Math.max(1, Math.round(rect.height * dpr));
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
@@ -3017,6 +3014,7 @@ function BlurredVideoBackdrop({
       const scale = Math.max(w / video.videoWidth, h / video.videoHeight);
       const dw = video.videoWidth * scale;
       const dh = video.videoHeight * scale;
+      ctx.filter = "blur(36px)";
       ctx.drawImage(video, (w - dw) / 2, (h - dh) / 2, dw, dh);
     };
     raf = requestAnimationFrame(draw);
@@ -3024,11 +3022,7 @@ function BlurredVideoBackdrop({
   }, [videoRef]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      aria-hidden
-      className="absolute inset-0 h-full w-full scale-110 opacity-70 blur-md"
-    />
+    <canvas ref={canvasRef} aria-hidden className="absolute inset-0 h-full w-full opacity-70" />
   );
 }
 
