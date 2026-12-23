@@ -114,6 +114,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { rel: "stylesheet", href: appCss },
       { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
       { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
+      // Without a manifest, Android paints the launch splash (logo on a plain field) white. The
+      // manifest's background_color matches the logo's own near-black, so the mark blends in.
+      { rel: "manifest", href: "/manifest.webmanifest" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "" },
       {
@@ -140,7 +143,12 @@ function RootShell({ children }: { children: ReactNode }) {
     typeof document === "undefined" && lang ? i18n.cloneInstance({ lng: lang }) : i18n;
   const resolvedLang = requestI18n.language;
   return (
-    <html lang={resolvedLang} dir={isRTL(resolvedLang) ? "rtl" : "ltr"}>
+    // Inline dark backdrop so the first paint, before the stylesheet arrives, is never white.
+    <html
+      lang={resolvedLang}
+      dir={isRTL(resolvedLang) ? "rtl" : "ltr"}
+      style={{ backgroundColor: "#0f0f15", colorScheme: "dark" }}
+    >
       <head>
         <HeadContent />
       </head>
