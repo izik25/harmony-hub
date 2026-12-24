@@ -782,10 +782,11 @@ bool openLocked() {
     // headset (11ms against 35ms mic-to-ears, 2026-12-24), but a USB headset takes one stream at a
     // time: while anything else plays into it, or for ~3s after (Android's standby), the direct
     // path is refused and the mixer is handed out instead. Ask once more when that has passed,
-    // and again later, never while a segment is recording (a reopen is a short gap in the ears).
+    // and twice more later, never while a segment is recording (a reopen is a short gap in the ears).
     const int serial = ++gOpenSerial;
-    if (gOutput->getSharingMode() != oboe::SharingMode::Exclusive && gExclusiveTries < 2) {
-        const int wait = gExclusiveTries == 0 ? 4 : 10;
+    if (gOutput->getSharingMode() != oboe::SharingMode::Exclusive && gExclusiveTries < 3) {
+        static constexpr int kWaits[] = {4, 6, 10};  // seconds after each open: at 4, 10, 20
+        const int wait = kWaits[gExclusiveTries];
         gExclusiveTries++;
         std::thread([serial, wait] {
             std::this_thread::sleep_for(std::chrono::seconds(wait));

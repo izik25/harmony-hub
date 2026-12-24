@@ -8,10 +8,12 @@ import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioPlaybackConfiguration;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.util.Base64;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -44,7 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class NativeMonitorPlugin extends Plugin {
 
     /** What the site checks before using anything past the monitor. */
-    private static final int ENGINE_VERSION = 8;
+    private static final int ENGINE_VERSION = 9;
 
     static {
         System.loadLibrary("native-monitor");
@@ -322,12 +324,30 @@ public class NativeMonitorPlugin extends Plugin {
         ret.put("mixGainMinDb", db(v[27]));
         ret.put("backingRate", v[28]);
         ret.put("outputRetries", v[29]);
+        ret.put("players", players());
         ret.put("route", route());
         ret.put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
         ret.put("android", android.os.Build.VERSION.SDK_INT);
         ret.put("lowLatencyFeature", getContext().getPackageManager().hasSystemFeature("android.hardware.audio.low_latency"));
         ret.put("proAudioFeature", getContext().getPackageManager().hasSystemFeature("android.hardware.audio.pro"));
         return ret;
+    }
+
+    /** Everything playing on the phone right now (this app's WebView included, other apps'
+     * anonymised): a USB headset takes one stream at a time, so whatever is listed here while the
+     * engine's output came out shared is what held the direct path. */
+    private JSArray players() {
+        JSArray list = new JSArray();
+        try {
+            AudioManager am = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+            for (AudioPlaybackConfiguration c : am.getActivePlaybackConfigurations()) {
+                String d = c.toString();
+                list.put(d.length() > 260 ? d.substring(0, 260) : d);
+            }
+        } catch (Exception e) {
+            list.put("error: " + e);
+        }
+        return list;
     }
 
     // ---- Backing ----------------------------------------------------------------------------

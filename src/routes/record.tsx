@@ -276,7 +276,10 @@ function useMicCapture(active: boolean, monitor: boolean, nativeMic: boolean) {
             ctx = new AudioContext({ latencyHint: "playback" });
           }
           silentCtxRef.current = ctx;
-          ctx.resume().catch(() => {});
+          // Held until the record press (resumeAudio): a running context can still open the
+          // headphones where sink options aren't supported, right when the engine is asking for
+          // the direct path. Its silent track has nothing to give before the take anyway.
+          ctx.suspend().catch(() => {});
           streamRef.current = ctx.createMediaStreamDestination().stream;
           setMicOpen(true);
         })
