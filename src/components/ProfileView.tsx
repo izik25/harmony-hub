@@ -162,7 +162,7 @@ export function ProfileView({ handle }: { handle: string }) {
           token: res.token,
           livekitUrl: res.livekitUrl,
           type: res.room.type,
-          host: null,
+          host: res.host,
         }),
       );
       toast.success(t("profile.duetChallengeSent", { name: profile!.name }));

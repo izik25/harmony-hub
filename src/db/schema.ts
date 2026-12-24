@@ -456,10 +456,22 @@ export const livePkBattles = pgTable("live_pk_battles", {
   roomBId: uuid("room_b_id")
     .notNull()
     .references(() => liveRooms.id, { onDelete: "cascade" }),
-  status: text("status").notNull().default("pending"), // pending | active | ended | declined
+  // pk = two rooms linked side by side (roomA ≠ roomB); duet = the host against a guest on their
+  // own stage (roomA = roomB). Gifts score by room in a pk and by recipient in a duet.
+  mode: text("mode").notNull().default("pk"),
+  // The two singers whose sides are scored: the two hosts in a pk, host and guest in a duet.
+  userAId: uuid("user_a_id").references(() => users.id, { onDelete: "set null" }),
+  userBId: uuid("user_b_id").references(() => users.id, { onDelete: "set null" }),
+  // pending | active (a round is running) | ended (round over, result on screen, a rematch can
+  // start the next round) | closed (the two sides are unlinked) | declined
+  status: text("status").notNull().default("pending"),
   durationSeconds: integer("duration_seconds").notNull().default(180),
+  // Scores of the round running now (coins of gifts + one point per heart tap); reset each round.
   scoreA: integer("score_a").notNull().default(0),
   scoreB: integer("score_b").notNull().default(0),
+  round: integer("round").notNull().default(1),
+  winsA: integer("wins_a").notNull().default(0),
+  winsB: integer("wins_b").notNull().default(0),
   startedAt: timestamp("started_at", { withTimezone: true }),
   endsAt: timestamp("ends_at", { withTimezone: true }),
   endedAt: timestamp("ended_at", { withTimezone: true }),

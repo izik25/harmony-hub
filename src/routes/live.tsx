@@ -54,7 +54,7 @@ function LivePage() {
           token: res.token,
           livekitUrl: res.livekitUrl,
           type: res.room.type,
-          host: null,
+          host: res.host,
         }),
       );
       setGoLiveOpen(false);

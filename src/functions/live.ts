@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createServerFn } from "@tanstack/react-start";
-import { and, desc, eq, inArray, or } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db/client";
 import { liveRooms, liveRoomGuests, livePkBattles, users } from "@/db/schema";
 import { requireUserId, getSessionUser } from "./auth";
@@ -11,14 +11,21 @@ import {
   createLiveKitToken,
   pushLiveData,
 } from "@/lib/livekit-server";
+import {
+  ROUND_SECONDS,
+  type Battle,
+  addPoints,
+  closeBattle,
+  currentBattleFor,
+  pushAllowed,
+  pushToBattle,
+  sideFor,
+  topSupporters,
+} from "@/lib/battle-server";
 
 // Max simultaneous on-stage guests (host doesn't count against this) — a real limit rather than
 // an unbounded roster, matching what a phone screen can actually lay tiles out for.
 const MAX_LIVE_GUESTS = 4;
-
-// Default PK battle length — long enough for gifts to actually accumulate, short enough that
-// "linking two lives" reads as an event rather than a permanent state.
-const PK_DURATION_SECONDS = 180;
 
 type UserBrief = { id: string; name: string; handle: string; avatarUrl: string };
 
@@ -99,7 +106,8 @@ export const startRoom = createServerFn({ method: "POST" })
       .returning();
 
     const token = await createLiveKitToken(userId, me!.name, livekitRoomName, true);
-    return { room, token, livekitUrl: process.env.LIVEKIT_URL, role: "host" as const };
+    const host = await getUserBrief(userId);
+    return { room, token, livekitUrl: process.env.LIVEKIT_URL, role: "host" as const, host };
   });
 
 // Challenge a specific user to a live duet battle: starts a "battle" room the challenger
@@ -140,7 +148,15 @@ export const challengeToDuet = createServerFn({ method: "POST" })
       type: "duet_challenge",
       extra: { roomId: room.id },
     });
-    return { room, token, livekitUrl: process.env.LIVEKIT_URL, role: "host" as const, opponent };
+    const host = await getUserBrief(userId);
+    return {
+      room,
+      token,
+      livekitUrl: process.env.LIVEKIT_URL,
+      role: "host" as const,
+      opponent,
+      host,
+    };
   });
 
 // Host invites someone else to join the broadcast on stage — either at room creation time
@@ -211,6 +227,8 @@ export const removeGuest = createServerFn({ method: "POST" })
       .update(liveRoomGuests)
       .set({ status: "removed", removedAt: new Date() })
       .where(and(eq(liveRoomGuests.roomId, room.id), eq(liveRoomGuests.userId, data.userId)));
+    const battle = await currentBattleFor(room.id);
+    if (battle?.mode === "duet" && battle.userBId === data.userId) await closeBattle(battle);
     if (isLiveKitConfigured()) {
       await getLiveKitRoomService()
         .removeParticipant(room.livekitRoomName, data.userId)
@@ -322,55 +340,21 @@ export const endRoom = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
-// --- PK battles: linking two independently-hosted, already-live rooms into a TikTok-style split-
-// screen competition scored by gifts sent during the battle window. See livePkBattles in schema.ts
-// for the full shape/reasoning.
+// --- Battles: TikTok-style live battles, scored by gifts (their coins) and heart taps (a point
+// each). Two shapes share one row type (livePkBattles) and one set of rules (lib/battle-server.ts):
+//   pk   — two independently-hosted live rooms linked side by side (invite → accept);
+//   duet — the host against a guest already on their own stage, both in one room.
+// Rounds run ROUND_SECONDS; after each one the result stays up and either singer can start the
+// next round (rematch) — wins carry over, scores reset — or close the battle.
 
-async function activeBattleFor(roomId: string) {
-  const [battle] = await db
-    .select()
-    .from(livePkBattles)
-    .where(
-      and(
-        or(eq(livePkBattles.roomAId, roomId), eq(livePkBattles.roomBId, roomId)),
-        inArray(livePkBattles.status, ["pending", "active"]),
-      ),
-    )
-    .orderBy(desc(livePkBattles.createdAt));
-  return battle ?? null;
+async function resolveActiveBattleFor(roomId: string) {
+  const battle = await currentBattleFor(roomId);
+  if (battle) await closeBattle(battle);
 }
 
-// Called when a room hosting a live battle ends outright (not a normal battle timeout) — resolves
-// it the same way endPkBattle would (winner = higher score) rather than leaving it dangling in
-// "active"/"pending" forever with a room that no longer exists. A still-"pending" invite (never
-// accepted) just gets declined; an "active" one gets scored and ended.
-async function resolveActiveBattleFor(roomId: string) {
-  const battle = await activeBattleFor(roomId);
-  if (!battle) return;
-  const status = battle.status === "pending" ? "declined" : "ended";
-  const winnerRoomId =
-    status === "ended"
-      ? battle.scoreA === battle.scoreB
-        ? null
-        : battle.scoreA > battle.scoreB
-          ? battle.roomAId
-          : battle.roomBId
-      : null;
-  await db
-    .update(livePkBattles)
-    .set({ status, endedAt: new Date(), winnerRoomId })
-    .where(eq(livePkBattles.id, battle.id));
-  const [roomA] = await db.select().from(liveRooms).where(eq(liveRooms.id, battle.roomAId));
-  const [roomB] = await db.select().from(liveRooms).where(eq(liveRooms.id, battle.roomBId));
-  const payload = {
-    kind: status === "declined" ? "pk_declined" : "pk_ended",
-    battleId: battle.id,
-    scoreA: battle.scoreA,
-    scoreB: battle.scoreB,
-    winnerRoomId,
-  };
-  if (roomA) await pushLiveData(roomA.livekitRoomName, payload);
-  if (roomB) await pushLiveData(roomB.livekitRoomName, payload);
+async function battleById(battleId: string) {
+  const [battle] = await db.select().from(livePkBattles).where(eq(livePkBattles.id, battleId));
+  return battle ?? null;
 }
 
 // Host of `roomId` challenges another currently-live room to a PK battle. Guards: both rooms live,
@@ -393,16 +377,19 @@ export const invitePkBattle = createServerFn({ method: "POST" })
       .where(and(eq(liveRooms.id, data.targetRoomId), eq(liveRooms.status, "live")));
     if (!roomB) throw new Error("roomEnded");
 
-    if ((await activeBattleFor(roomA.id)) || (await activeBattleFor(roomB.id))) {
+    if ((await currentBattleFor(roomA.id)) || (await currentBattleFor(roomB.id))) {
       throw new Error("alreadyInBattle");
     }
 
     const [battle] = await db
       .insert(livePkBattles)
       .values({
+        mode: "pk",
         roomAId: roomA.id,
         roomBId: roomB.id,
-        durationSeconds: PK_DURATION_SECONDS,
+        userAId: roomA.hostId,
+        userBId: roomB.hostId,
+        durationSeconds: ROUND_SECONDS,
       })
       .returning();
 
@@ -420,28 +407,78 @@ export const invitePkBattle = createServerFn({ method: "POST" })
     return { battle };
   });
 
+// Host starts a battle against a guest who's already on their stage — the "challenge to duet"
+// room (ProfileView's ⚔️) or anyone invited up mid-stream. The guest already chose to come on
+// stage, so the round starts right away instead of waiting for a second accept.
+export const startDuetBattle = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input as { roomId: string; guestUserId: string })
+  .handler(async ({ data }) => {
+    const hostUserId = await requireUserId();
+    const [room] = await db
+      .select()
+      .from(liveRooms)
+      .where(and(eq(liveRooms.id, data.roomId), eq(liveRooms.status, "live")));
+    if (!room) throw new Error("roomEnded");
+    if (room.hostId !== hostUserId) throw new Error("hostOnly");
+    const [guest] = await db
+      .select()
+      .from(liveRoomGuests)
+      .where(
+        and(
+          eq(liveRoomGuests.roomId, room.id),
+          eq(liveRoomGuests.userId, data.guestUserId),
+          eq(liveRoomGuests.status, "live"),
+        ),
+      );
+    if (!guest) throw new Error("guestNotOnStage");
+    if (await currentBattleFor(room.id)) throw new Error("alreadyInBattle");
+
+    const startedAt = new Date();
+    const endsAt = new Date(startedAt.getTime() + ROUND_SECONDS * 1000);
+    const [battle] = await db
+      .insert(livePkBattles)
+      .values({
+        mode: "duet",
+        roomAId: room.id,
+        roomBId: room.id,
+        userAId: room.hostId,
+        userBId: data.guestUserId,
+        status: "active",
+        durationSeconds: ROUND_SECONDS,
+        startedAt,
+        endsAt,
+      })
+      .returning();
+    await pushToBattle(battle, {
+      kind: "pk_started",
+      battleId: battle.id,
+      round: 1,
+      endsAt: endsAt.toISOString(),
+    });
+    return { battle };
+  });
+
 // Target host accepts or declines. Accepting starts the clock and tells both rooms' viewers to
 // switch into split-screen at the same moment.
 export const respondToPkBattle = createServerFn({ method: "POST" })
   .validator((input: unknown) => input as { battleId: string; accept: boolean })
   .handler(async ({ data }) => {
     const userId = await requireUserId();
-    const [battle] = await db
-      .select()
-      .from(livePkBattles)
-      .where(eq(livePkBattles.id, data.battleId));
+    const battle = await battleById(data.battleId);
     if (!battle || battle.status !== "pending") throw new Error("battleNotFound");
     const [roomB] = await db.select().from(liveRooms).where(eq(liveRooms.id, battle.roomBId));
     if (!roomB || roomB.hostId !== userId) throw new Error("hostOnly");
-    const [roomA] = await db.select().from(liveRooms).where(eq(liveRooms.id, battle.roomAId));
-    if (!roomA) throw new Error("roomEnded");
+    const [roomA] = await db
+      .select()
+      .from(liveRooms)
+      .where(and(eq(liveRooms.id, battle.roomAId), eq(liveRooms.status, "live")));
+    if (!roomA) {
+      await closeBattle(battle);
+      throw new Error("roomEnded");
+    }
 
     if (!data.accept) {
-      await db
-        .update(livePkBattles)
-        .set({ status: "declined", endedAt: new Date() })
-        .where(eq(livePkBattles.id, battle.id));
-      await pushLiveData(roomA.livekitRoomName, { kind: "pk_declined", battleId: battle.id });
+      await closeBattle(battle);
       return { ok: true, accepted: false };
     }
 
@@ -450,104 +487,158 @@ export const respondToPkBattle = createServerFn({ method: "POST" })
     const [updated] = await db
       .update(livePkBattles)
       .set({ status: "active", startedAt, endsAt })
-      .where(eq(livePkBattles.id, battle.id))
+      .where(and(eq(livePkBattles.id, battle.id), eq(livePkBattles.status, "pending")))
       .returning();
-    const payload = {
+    if (!updated) throw new Error("battleNotFound");
+    await pushToBattle(updated, {
       kind: "pk_started",
-      battleId: battle.id,
-      roomAId: roomA.id,
-      roomBId: roomB.id,
+      battleId: updated.id,
+      round: updated.round,
       endsAt: endsAt.toISOString(),
-    };
-    await pushLiveData(roomA.livekitRoomName, payload);
-    await pushLiveData(roomB.livekitRoomName, payload);
+    });
     return { ok: true, accepted: true, battle: updated };
   });
 
-// Either host can end the battle early; a battle whose clock has simply run out is resolved
-// lazily the next time getPkBattle/sendGift notices `now > endsAt` while still "active" (see
-// getPkBattle below) — no cron/queue needed for a 3-minute window.
+async function assertSinger(battle: Battle, userId: string) {
+  if (battle.userAId === userId || battle.userBId === userId) return;
+  const [roomA] = await db.select().from(liveRooms).where(eq(liveRooms.id, battle.roomAId));
+  const [roomB] = await db.select().from(liveRooms).where(eq(liveRooms.id, battle.roomBId));
+  if (roomA?.hostId !== userId && roomB?.hostId !== userId) throw new Error("hostOnly");
+}
+
+// Next round after a finished one: scores back to zero, wins kept, clock restarted.
+export const rematchPkBattle = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input as { battleId: string })
+  .handler(async ({ data }) => {
+    const userId = await requireUserId();
+    const battle = await battleById(data.battleId);
+    if (!battle || battle.status !== "ended") throw new Error("battleNotFound");
+    await assertSinger(battle, userId);
+
+    const startedAt = new Date();
+    const endsAt = new Date(startedAt.getTime() + battle.durationSeconds * 1000);
+    const [updated] = await db
+      .update(livePkBattles)
+      .set({
+        status: "active",
+        round: battle.round + 1,
+        scoreA: 0,
+        scoreB: 0,
+        startedAt,
+        endsAt,
+        endedAt: null,
+        winnerRoomId: null,
+      })
+      .where(and(eq(livePkBattles.id, battle.id), eq(livePkBattles.status, "ended")))
+      .returning();
+    if (!updated) throw new Error("battleNotFound");
+    await pushToBattle(updated, {
+      kind: "pk_started",
+      battleId: updated.id,
+      round: updated.round,
+      endsAt: endsAt.toISOString(),
+    });
+    return { ok: true, battle: updated };
+  });
+
+// Either singer closes the battle (a running round is settled with its current scores first), or
+// the inviting host withdraws an invite nobody answered yet.
 export const endPkBattle = createServerFn({ method: "POST" })
   .validator((input: unknown) => input as { battleId: string })
   .handler(async ({ data }) => {
     const userId = await requireUserId();
-    const [battle] = await db
-      .select()
-      .from(livePkBattles)
-      .where(eq(livePkBattles.id, data.battleId));
-    if (!battle || battle.status !== "active") throw new Error("battleNotFound");
-    const [roomA] = await db.select().from(liveRooms).where(eq(liveRooms.id, battle.roomAId));
-    const [roomB] = await db.select().from(liveRooms).where(eq(liveRooms.id, battle.roomBId));
-    if (roomA?.hostId !== userId && roomB?.hostId !== userId) throw new Error("hostOnly");
-
-    const winnerRoomId =
-      battle.scoreA === battle.scoreB
-        ? null
-        : battle.scoreA > battle.scoreB
-          ? battle.roomAId
-          : battle.roomBId;
-    await db
-      .update(livePkBattles)
-      .set({ status: "ended", endedAt: new Date(), winnerRoomId })
-      .where(eq(livePkBattles.id, battle.id));
-    const payload = {
-      kind: "pk_ended",
-      battleId: battle.id,
-      scoreA: battle.scoreA,
-      scoreB: battle.scoreB,
-      winnerRoomId,
-    };
-    if (roomA) await pushLiveData(roomA.livekitRoomName, payload);
-    if (roomB) await pushLiveData(roomB.livekitRoomName, payload);
+    const battle = await battleById(data.battleId);
+    if (!battle || !["pending", "active", "ended"].includes(battle.status)) {
+      throw new Error("battleNotFound");
+    }
+    await assertSinger(battle, userId);
+    await closeBattle(battle);
     return { ok: true };
   });
 
-// The caller's room's current pending/active/just-ended battle (if any), plus a subscribe-only
-// token for the *other* room — the room page uses this to open a second, read-only LiveKit
-// connection and render the paired host's video alongside its own for the split-screen.
+// The caller's room's current battle (if any) with everything the stage draws: both singers, the
+// round's top supporters per side, the server clock (so a phone whose clock is off still counts
+// down right) and, for a pk, a subscribe-only token for the *other* room — the room page opens a
+// second, read-only LiveKit connection to show and play the opposing host alongside its own.
 export const getPkBattle = createServerFn({ method: "GET" })
   .validator((input: unknown) => input as { roomId: string })
   .handler(async ({ data }) => {
     const userId = await requireUserId();
     const me = await getSessionUser();
-    const [battle] = await db
-      .select()
-      .from(livePkBattles)
-      .where(or(eq(livePkBattles.roomAId, data.roomId), eq(livePkBattles.roomBId, data.roomId)))
-      .orderBy(desc(livePkBattles.createdAt));
+    const battle = await currentBattleFor(data.roomId);
     if (!battle) return null;
 
-    // Lazily resolve a battle whose clock ran out without anyone tapping "end".
-    if (battle.status === "active" && battle.endsAt && battle.endsAt.getTime() <= Date.now()) {
-      const winnerRoomId =
-        battle.scoreA === battle.scoreB
-          ? null
-          : battle.scoreA > battle.scoreB
-            ? battle.roomAId
-            : battle.roomBId;
-      await db
-        .update(livePkBattles)
-        .set({ status: "ended", endedAt: new Date(), winnerRoomId })
-        .where(eq(livePkBattles.id, battle.id));
-      battle.status = "ended";
-      battle.winnerRoomId = winnerRoomId;
-    }
+    const [userA, userB] = await Promise.all([
+      battle.userAId ? getUserBrief(battle.userAId) : null,
+      battle.userBId ? getUserBrief(battle.userBId) : null,
+    ]);
+    const supporters = battle.status === "pending" ? { A: [], B: [] } : await topSupporters(battle);
 
-    const otherRoomId = battle.roomAId === data.roomId ? battle.roomBId : battle.roomAId;
-    const [otherRoom] = await db.select().from(liveRooms).where(eq(liveRooms.id, otherRoomId));
-    const otherHost = otherRoom ? await getUserBrief(otherRoom.hostId) : null;
-    const viewToken =
-      otherRoom && isLiveKitConfigured()
-        ? await createLiveKitToken(userId, me!.name, otherRoom.livekitRoomName, false)
-        : null;
+    let otherRoom: { id: string; livekitRoomName: string; host: UserBrief | null } | null = null;
+    let viewToken: string | null = null;
+    if (battle.mode === "pk") {
+      const otherRoomId = battle.roomAId === data.roomId ? battle.roomBId : battle.roomAId;
+      const [row] = await db.select().from(liveRooms).where(eq(liveRooms.id, otherRoomId));
+      if (row) {
+        otherRoom = {
+          id: row.id,
+          livekitRoomName: row.livekitRoomName,
+          host: await getUserBrief(row.hostId),
+        };
+        if (isLiveKitConfigured() && battle.status !== "pending") {
+          viewToken = await createLiveKitToken(userId, me!.name, row.livekitRoomName, false);
+        }
+      }
+    }
 
     return {
       battle,
-      mySide: battle.roomAId === data.roomId ? ("A" as const) : ("B" as const),
-      otherRoom: otherRoom
-        ? { id: otherRoom.id, livekitRoomName: otherRoom.livekitRoomName, host: otherHost }
-        : null,
+      mode: battle.mode as "pk" | "duet",
+      mySide:
+        battle.mode === "pk" && battle.roomBId === data.roomId ? ("B" as const) : ("A" as const),
+      sides: { A: userA, B: userB },
+      supporters,
+      otherRoom,
       livekitUrl: process.env.LIVEKIT_URL,
       viewToken,
+      serverNow: Date.now(),
     };
+  });
+
+// A viewer's heart taps, sent in batches about once a second. Each tap is one point for the side
+// being tapped while a round is running; outside a battle they're just hearts the room sees.
+const lastTapAt = new Map<string, number>();
+const MAX_TAPS_PER_BATCH = 20;
+
+export const sendTaps = createServerFn({ method: "POST" })
+  .validator((input: unknown) => input as { roomId: string; count: number; toUserId?: string })
+  .handler(async ({ data }) => {
+    const userId = await requireUserId();
+    const count = Math.min(MAX_TAPS_PER_BATCH, Math.max(0, Math.floor(Number(data.count) || 0)));
+    if (!count) return { ok: true };
+    // Soft flood guard: batches closer together than the client ever sends them are dropped.
+    const now = Date.now();
+    if (now - (lastTapAt.get(userId) ?? 0) < 700) return { ok: true };
+    lastTapAt.set(userId, now);
+    if (lastTapAt.size > 20000) lastTapAt.clear();
+
+    const [room] = await db
+      .select()
+      .from(liveRooms)
+      .where(and(eq(liveRooms.id, data.roomId), eq(liveRooms.status, "live")));
+    if (!room) return { ok: true };
+
+    const battle = await currentBattleFor(room.id);
+    const side =
+      battle && battle.status === "active" ? sideFor(battle, room.id, data.toUserId) : null;
+    if (battle && side && battle.userAId !== userId && battle.userBId !== userId) {
+      const scores = await addPoints(battle.id, side, count);
+      if (scores && pushAllowed(`score:${battle.id}`, 1000)) {
+        await pushToBattle(battle, { kind: "pk_score", battleId: battle.id, ...scores });
+      }
+    }
+    if (pushAllowed(`hearts:${room.id}`, 1000)) {
+      await pushLiveData(room.livekitRoomName, { kind: "hearts", count, side });
+    }
+    return { ok: true };
   });

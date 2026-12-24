@@ -7,6 +7,7 @@ import {
   useTracks,
   useParticipants,
   ParticipantTile,
+  RoomAudioRenderer,
 } from "@livekit/components-react";
 import { Track } from "livekit-client";
 import "@livekit/components-styles";
@@ -119,8 +120,15 @@ function LiveRoomPage() {
           style={{ height: "100%" }}
           onDisconnected={() => navigate({ to: "/live" })}
         >
+          {/* Plays everyone on stage — without it a live is silent for viewers and singers. */}
+          <RoomAudioRenderer />
           <Roster roomId={roomId} hostId={session.host?.id} isHost={isHost} />
-          <PkBattlePanel roomId={roomId} hostId={session.host?.id} isHost={isHost} />
+          <PkBattlePanel
+            roomId={roomId}
+            host={session.host}
+            role={session.role}
+            roomType={session.type}
+          />
         </LiveKitRoom>
         {isHost && (
           <button

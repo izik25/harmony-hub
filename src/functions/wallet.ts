@@ -1,20 +1,13 @@
 import { createServerFn } from "@tanstack/react-start";
-import { and, desc, eq, or, sql } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db/client";
-import {
-  users,
-  walletTransactions,
-  giftsCatalog,
-  giftEvents,
-  posts,
-  liveRooms,
-  livePkBattles,
-} from "@/db/schema";
+import { users, walletTransactions, giftsCatalog, giftEvents, posts, liveRooms } from "@/db/schema";
 import { requireUserId } from "./auth";
 import { insertNotification } from "./notifications";
 import { recordPostSignal } from "./recommendations";
 import { SIGNAL } from "@/lib/feed-ranking";
 import { pushLiveData } from "@/lib/livekit-server";
+import { addPoints, currentBattleFor, pushToBattle, sideFor } from "@/lib/battle-server";
 
 export const COIN_PACKAGES = [
   { id: "p1", coins: 1000 },
@@ -166,27 +159,17 @@ export const sendGift = createServerFn({ method: "POST" })
       .where(eq(users.id, fromUserId));
     if (!sender || sender.coinsBalance < gift.coins) throw new Error("notEnoughCoins");
 
-    // A gift sent while watching a live room can also be scoring a PK battle that room is
-    // currently in — resolved up front (outside the transaction, it's a read) so the update below
-    // can go in the same transaction as the gift itself rather than as a separate best-effort
-    // write after the fact.
-    let pkUpdate: { battleId: string; side: "A" | "B" } | null = null;
-    if (data.roomId) {
-      const [battle] = await db
-        .select()
-        .from(livePkBattles)
-        .where(
-          and(
-            or(eq(livePkBattles.roomAId, data.roomId), eq(livePkBattles.roomBId, data.roomId)),
-            eq(livePkBattles.status, "active"),
-          ),
-        );
-      if (battle) {
-        pkUpdate = { battleId: battle.id, side: battle.roomAId === data.roomId ? "A" : "B" };
-      }
-    }
+    // A gift sent while watching a live room can also be scoring a battle that room is in — the
+    // side is resolved up front (a read) so the points go in the same transaction as the gift.
+    const [room] = data.roomId
+      ? await db.select().from(liveRooms).where(eq(liveRooms.id, data.roomId))
+      : [];
+    const battle = room ? await currentBattleFor(room.id) : null;
+    const side =
+      room && battle?.status === "active" ? sideFor(battle, room.id, data.toUserId) : null;
+    const pk = battle && side ? { battle, side } : null;
 
-    await db.transaction(async (tx) => {
+    const scores = await db.transaction(async (tx) => {
       await tx
         .update(users)
         .set({ coinsBalance: sql`${users.coinsBalance} - ${gift.coins}` })
@@ -221,16 +204,7 @@ export const sendGift = createServerFn({ method: "POST" })
           .set({ giftsCount: sql`${posts.giftsCount} + 1` })
           .where(eq(posts.id, data.postId));
       }
-      if (pkUpdate) {
-        await tx
-          .update(livePkBattles)
-          .set(
-            pkUpdate.side === "A"
-              ? { scoreA: sql`${livePkBattles.scoreA} + ${gift.coins}` }
-              : { scoreB: sql`${livePkBattles.scoreB} + ${gift.coins}` },
-          )
-          .where(eq(livePkBattles.id, pkUpdate.battleId));
-      }
+      return pk ? addPoints(pk.battle.id, pk.side, gift.coins, tx) : null;
     });
     await insertNotification({
       userId: data.toUserId,
@@ -241,23 +215,25 @@ export const sendGift = createServerFn({ method: "POST" })
     });
     if (data.postId) await recordPostSignal(fromUserId, data.postId, SIGNAL.gift);
 
-    if (pkUpdate) {
-      const [updated] = await db
-        .select()
-        .from(livePkBattles)
-        .where(eq(livePkBattles.id, pkUpdate.battleId));
-      if (updated) {
-        const [roomA] = await db.select().from(liveRooms).where(eq(liveRooms.id, updated.roomAId));
-        const [roomB] = await db.select().from(liveRooms).where(eq(liveRooms.id, updated.roomBId));
-        const payload = {
-          kind: "pk_score",
-          battleId: updated.id,
-          scoreA: updated.scoreA,
-          scoreB: updated.scoreB,
-        };
-        if (roomA) await pushLiveData(roomA.livekitRoomName, payload);
-        if (roomB) await pushLiveData(roomB.livekitRoomName, payload);
-      }
+    // Everyone watching sees the gift land (and, in a battle, both rooms see it and the bar move).
+    if (room && room.status === "live") {
+      const [from] = await db
+        .select({ name: users.name, avatarUrl: users.avatarUrl })
+        .from(users)
+        .where(eq(users.id, fromUserId));
+      const payload = {
+        kind: "gift",
+        from: from ?? { name: "", avatarUrl: "" },
+        fromUserId,
+        toUserId: data.toUserId,
+        giftKey: gift.key,
+        emoji: gift.emoji,
+        coins: gift.coins,
+        side: pk?.side ?? null,
+        ...(pk && scores ? { battleId: pk.battle.id, ...scores } : {}),
+      };
+      if (pk) await pushToBattle(pk.battle, payload);
+      else await pushLiveData(room.livekitRoomName, payload);
     }
     return { ok: true };
   });
