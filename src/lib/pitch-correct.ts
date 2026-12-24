@@ -318,15 +318,8 @@ function scaleResolver(map: ScaleMap, track: PitchTrack, sampleRate: number): Sc
  * the wrong key, so it's gone (2026-12-23). Dropping the map for a pitchy take, as this did until
  * earlier that day, left the nearest semitone, a coin toss on every note sung between two.
  */
-function fitScale(
-  map: ScaleMap | undefined,
-  track: PitchTrack,
-  notes: Note[],
-  bias: number,
-  sampleRate: number,
-): { scaleAt: ScaleAt; fit: ScaleFit } {
-  if (!map || map.length === 0) return { scaleAt: NO_SCALE, fit: null };
-  const scaleAt = scaleResolver(map, track, sampleRate);
+function fitScale(scaleAt: ScaleAt, notes: Note[], bias: number): ScaleFit {
+  if (scaleAt === NO_SCALE) return null;
   let misses = 0;
   let sure = 0;
   for (const note of notes) {
@@ -338,7 +331,7 @@ function fitScale(
       misses += length;
     }
   }
-  return { scaleAt, fit: { miss: sure > 0 ? misses / sure : 0 } };
+  return { miss: sure > 0 ? misses / sure : 0 };
 }
 
 type Note = {
@@ -491,7 +484,11 @@ function segmentNotes(
             Math.abs(smooth[k] - runSum / (k - runStart)) > 0.9));
       if (ends) {
         if (k - runStart >= minFrames) {
-          for (const [s, e] of splitOrnaments(smooth, runStart, k, frameSec)) {
+          const pieces = splitOrnaments(smooth, runStart, k, frameSec).flatMap(([s, e]) =>
+            splitPlateaus(smooth, s, e, minFrames),
+          );
+          for (const piece of pieces) {
+            const [s, e] = trimTransitions(smooth, piece[0], piece[1], minFrames);
             if (e - s < minFrames) continue;
             const semis = Array.from(smooth.subarray(s, e));
             notes.push({
@@ -512,10 +509,121 @@ function segmentNotes(
     }
     a = b;
   }
-  const bias = singerOffset(notes);
-  const { scaleAt, fit } = fitScale(scaleMap, track, notes, bias, sampleRate);
+  const scaleAt =
+    scaleMap && scaleMap.length > 0 ? scaleResolver(scaleMap, track, sampleRate) : NO_SCALE;
+  const bias = scaleAt === NO_SCALE ? singerOffset(notes) : scaleOffset(notes, scaleAt);
+  const fit = fitScale(scaleAt, notes, bias);
   retargetForSinger(notes, bias, scaleAt, referenceA4);
+  keepOrnaments(notes, bias, frameSec);
   return { notes, bias, scaleAt, fit };
+}
+
+/** Semitones: a note that holds two levels this far apart (see splitPlateaus) is two notes. */
+const PLATEAU_APART = 0.7;
+/** Semitones: each of those levels holds within this (its 10th to 90th percentile), its edge
+ * toward the other one left out — a vibrato or a slide holds no level, so it's never cut. */
+const PLATEAU_FLAT = 0.8;
+
+/**
+ * Splits a note that holds two levels — a step inside one word (E then F#, sung legato, with no
+ * jump big enough to end the note), which the note splitting above reads as one note whose median
+ * sits between the two. Tuned as one, the whole word was moved by the distance from that median to
+ * one note: the half sung on a note was pulled off it, the other dragged toward it (2026-12-24, the
+ * owner's "it pulls the word instead of the run"; on the six takes of קריוקי פסנתר 06, over a third
+ * of the frames the tuning sent off a note they were sung on). Cut at the point where the two sides'
+ * medians are furthest apart, when they're PLATEAU_APART apart and each holds level
+ * (PLATEAU_FLAT); then each side is checked again, so a run of three or four notes on one vowel
+ * comes apart note by note. Pieces under `minFrames` are never made.
+ */
+function splitPlateaus(
+  smooth: Float64Array,
+  start: number,
+  end: number,
+  minFrames: number,
+): [number, number][] {
+  if (end - start < 2 * minFrames) return [[start, end]];
+  let cut = -1;
+  let apart = 0;
+  for (let k = start + minFrames; k <= end - minFrames; k++) {
+    const d = Math.abs(
+      median(Array.from(smooth.subarray(start, k))) - median(Array.from(smooth.subarray(k, end))),
+    );
+    if (d > apart) {
+      apart = d;
+      cut = k;
+    }
+  }
+  if (cut < 0 || apart < PLATEAU_APART) return [[start, end]];
+  const spread = (a: number, b: number) => {
+    const v = Array.from(smooth.subarray(a, b)).sort((x, y) => x - y);
+    return v[Math.floor(v.length * 0.9)] - v[Math.floor(v.length * 0.1)];
+  };
+  const edge = Math.max(1, Math.floor(minFrames / 2));
+  if (spread(start, cut - edge) > PLATEAU_FLAT || spread(cut + edge, end) > PLATEAU_FLAT) {
+    return [[start, end]];
+  }
+  return [
+    ...splitPlateaus(smooth, start, cut, minFrames),
+    ...splitPlateaus(smooth, cut, end, minFrames),
+  ];
+}
+
+/** Semitones from the note's median past which its first and last frames are the voice still
+ * arriving or already leaving (see trimTransitions). */
+const TRANSITION_FROM = 0.35;
+
+/**
+ * Takes the frames at each end of a note that are still on the way in or already on the way out
+ * (further than TRANSITION_FROM from its median) off the note. Left on, they took the note's own
+ * shift: a voice that had already reached the next note, on pitch, was moved by this note's
+ * correction, and arriving from the last one it was moved the same way — half of what the tuning
+ * sent off a note it was sung on, measured on the owner's takes, sat in a note's first or last
+ * 40ms. Off the note, those frames are glided across from one note's shift to the next, like
+ * any passing pitch. A note is never trimmed under `minFrames`.
+ */
+function trimTransitions(
+  smooth: Float64Array,
+  start: number,
+  end: number,
+  minFrames: number,
+): [number, number] {
+  if (end - start <= minFrames) return [start, end];
+  const center = median(Array.from(smooth.subarray(start, end)));
+  let s = start;
+  let e = end;
+  while (e - s > minFrames && Math.abs(smooth[s] - center) > TRANSITION_FROM) s++;
+  while (e - s > minFrames && Math.abs(smooth[e - 1] - center) > TRANSITION_FROM) e--;
+  return [s, e];
+}
+
+/** A note this short (seconds) between two others is an ornament or a run note, not a held one. */
+const ORNAMENT_NOTE_SEC = 0.2;
+
+/**
+ * An ornament split out as a note of its own (see splitOrnaments, splitPlateaus) whose target is
+ * the very note it ornaments — a chromatic neighbor (D, D#, D) whose nearest note in the scale is
+ * the D it left — would be tuned straight back onto it and vanish: the run erased, the word held
+ * flat. Such a note, under ORNAMENT_NOTE_SEC and touching the note it would fold onto, keeps its
+ * own semitone instead. On the owner's takes (with the splits above in place), quick turns kept in
+ * full went from 65% to 73%, and ones erased (under half their size left) from 47 to 32 of 347.
+ */
+function keepOrnaments(notes: Note[], bias: number, frameSec: number) {
+  const maxFrames = ORNAMENT_NOTE_SEC / frameSec;
+  const touching = (earlier: Note, later: Note) => later.start - earlier.end <= 0.04 / frameSec;
+  const targets = notes.map((note) => Math.round(note.targetSemis));
+  for (const [k, note] of notes.entries()) {
+    if (note.end - note.start > maxFrames) continue;
+    const meant = note.centerSemis - bias;
+    if (Math.abs(meant - targets[k]) < 0.5) continue;
+    const prev = notes[k - 1];
+    const next = notes[k + 1];
+    const folds =
+      (prev && touching(prev, note) && targets[k - 1] === targets[k]) ||
+      (next && touching(note, next) && targets[k + 1] === targets[k]);
+    if (!folds) continue;
+    note.targetSemis = Math.round(meant);
+    note.residual = meant - note.targetSemis;
+  }
 }
 
 /** Agreement (0-1, the circular mean's length) the singer's note offsets need before their mean
@@ -539,7 +647,7 @@ const AMBIGUOUS_FROM = 0.32;
  * Without the song's scale, what's left after the offset (`residual`) still says how sure that
  * choice is: a note sitting near halfway on the singer's own grid could have been meant either
  * way, so that part of its correction is mostly held back (see `confidence`). The offset comes
- * from singerOffset.
+ * from scaleOffset when the playback's notes are known, singerOffset when they aren't.
  */
 function retargetForSinger(notes: Note[], bias: number, scaleAt: ScaleAt, referenceA4: number) {
   for (const note of notes) {
@@ -578,6 +686,59 @@ function singerOffset(notes: Note[]): number {
   }
   const agreement = weight > 0 ? Math.hypot(sin, cos) / weight : 0;
   return agreement >= BIAS_MIN_AGREEMENT ? Math.atan2(sin, cos) / (2 * Math.PI) : 0;
+}
+
+/** Semitones: how close a note center has to sit to one of the playback's notes to count as on it
+ * when the singer's offset is measured (the width of scaleOffset's Gaussian). */
+const OFFSET_FIT_WIDTH = 0.15;
+/** How much better an offset has to fit the singing onto the playback's notes than none at all
+ * before it's taken out — 25% more. */
+const OFFSET_MIN_GAIN = 1.25;
+
+/**
+ * The singer's steady offset (see retargetForSinger) measured against the playback's own notes:
+ * the offset, ±50 cents in 1-cent steps, that puts the most of the singing (length-weighted) on
+ * notes the music is playing. singerOffset reads it against the bare semitone grid, where a
+ * pitchy take's notes land all around the circle and the agreement sits right at its
+ * BIAS_MIN_AGREEMENT line: two of the owner's six takes of one song, sung 34 and 48 cents sharp
+ * all the way through, read 0.18-0.19 and got no offset at all, so every one of their notes sat
+ * near halfway between two and was pulled up or down at random — the owner's "close, then
+ * suddenly a little toward a note that isn't right" (2026-12-24). Against the playback's notes
+ * the same takes fit twice as well with the offset out (0.39 vs 0.17, 0.42 vs 0.24) and there's
+ * no doubt left; the grid's ±50-cent ambiguity is gone too, since a semitone up or down lands on
+ * different notes of the scale. An offset that fits less than OFFSET_MIN_GAIN better than none
+ * isn't one (checked on 26 takes of three songs: the clear ones match singerOffset to within
+ * 3 cents, its doubtful 7-15 cent ones come out 0). On synthetic singing with a known melody, an
+ * offset of 0 to ±48 cents, held notes landing a semitone off went from 9.3% to 4.1%.
+ */
+function scaleOffset(notes: Note[], scaleAt: ScaleAt): number {
+  const fitAt = (offset: number) => {
+    let sum = 0;
+    let weight = 0;
+    for (const note of notes) {
+      const scale = scaleAt((note.start + note.end) >> 1) ?? [];
+      const x = note.centerSemis - offset;
+      let distance = Infinity;
+      for (let k = Math.floor(x) - 2; k <= Math.ceil(x) + 2; k++) {
+        if (scale.includes(pitchClassOf(k))) distance = Math.min(distance, Math.abs(x - k));
+      }
+      const length = note.end - note.start;
+      sum += length * Math.exp(-0.5 * (distance / OFFSET_FIT_WIDTH) ** 2);
+      weight += length;
+    }
+    return weight > 0 ? sum / weight : 0;
+  };
+  const none = fitAt(0);
+  let best = 0;
+  let bestFit = none;
+  for (let cents = -50; cents <= 50; cents++) {
+    const fit = fitAt(cents / 100);
+    if (fit > bestFit) {
+      bestFit = fit;
+      best = cents / 100;
+    }
+  }
+  return bestFit >= none * OFFSET_MIN_GAIN ? best : 0;
 }
 
 export type PitchProfile = {
@@ -774,6 +935,8 @@ function autoStrengthCurve(
  *    itself (LOCK_MAX), the steady sound of tuned pop, eased over LOCK_RAMP_SEC at its ends;
  *  - drift and narrowing are eased in over each note's first ATTACK_SEC (shortened toward
  *    ATTACK_MIN_SEC at the top of the range), the scoop into it;
+ *  - a quick ornament inside a note (a grace note, a turn — see ornamentGuard) is left out of the
+ *    drift, narrowing and lock, and moves with its note, shape kept;
  *  - voiced frames between notes in one phrase (glides, passing pitches) take a shift interpolated
  *    from the notes either side, and the ends of a phrase hold its nearest note's — so a phrase
  *    is moved as one continuous line, with no jump back to the untouched voice mid-word;
@@ -808,6 +971,8 @@ function shiftTrack(
   const detail = new Float32Array(n);
   // 0-1 per frame: how wide the movement inside its note is (see WIDE_FROM).
   const wide = new Float32Array(n);
+  // 0-1 per frame: how much of it is a quick ornament left as sung (see ornamentGuard).
+  const ornament = new Float32Array(n);
   const active = new Uint8Array(n);
   const frameSec = track.hop / sampleRate;
   const driftRadius = Math.max(1, Math.round(DRIFT_RADIUS_SEC / frameSec));
@@ -838,6 +1003,10 @@ function shiftTrack(
     landSemis[index] = note.centerSemis + centerShift;
     const slow = boxSmooth(semis, driftRadius);
     const width = localWidth(semis, wideRadius);
+    const sung = Array.from({ length: semis.length }, (_, k) =>
+      toSemis(track.f0[note.start + k] as number, referenceA4),
+    );
+    const guard = ornamentGuard(boxSmooth(sung, 1), note.centerSemis, frameSec);
     for (let i = 0; i < semis.length; i++) {
       const wander = slow[i] - note.centerSemis;
       const drift = wander * smoothstep(0.03, 0.08, Math.abs(wander));
@@ -847,13 +1016,15 @@ function shiftTrack(
       const release = smoothstep(0, attackFrames * 0.6, semis.length - 1 - i);
       const keep = smoothstep(WIDE_FROM, WIDE_FULL, width[i]);
       wide[note.start + i] = keep;
+      ornament[note.start + i] = guard[i];
       raw[note.start + i] = centerShift;
       detail[note.start + i] =
         -(drift * driftAmount + fast * tight) *
         lengthScale *
         attack *
         release *
-        (1 - WIDE_KEEP * keep);
+        (1 - WIDE_KEEP * keep) *
+        (1 - guard[i]);
     }
   }
 
@@ -979,7 +1150,11 @@ function shiftTrack(
       const f0 = track.f0[i];
       if (f0 == null) continue;
       const w =
-        lock * smoothstep(0, lockRamp, k) * smoothstep(0, lockRamp, len - 1 - k) * (1 - wide[i]);
+        lock *
+        smoothstep(0, lockRamp, k) *
+        smoothstep(0, lockRamp, len - 1 - k) *
+        (1 - wide[i]) *
+        (1 - ornament[i]);
       shifts[i] += (landSemis[index] - toSemis(f0, referenceA4) - shifts[i]) * w;
     }
   }
@@ -1038,6 +1213,64 @@ function localWidth(values: readonly number[], radius: number): Float64Array {
       hi = Math.max(hi, values[k]);
     }
     out[i] = hi - lo;
+  }
+  return out;
+}
+
+/** A quick ornament inside a note (see ornamentGuard): the voice leaves the note's center past
+ * ORNAMENT_GUARD_EDGE semitones to one side, reaches ORNAMENT_GUARD_PEAK, and is back within
+ * ORNAMENT_GUARD_SEC, while within ORNAMENT_GUARD_AROUND_SEC either side it never swings even
+ * half as far the other way (a vibrato does). */
+const ORNAMENT_GUARD_EDGE = 0.25;
+const ORNAMENT_GUARD_PEAK = 0.5;
+const ORNAMENT_GUARD_SEC = 0.2;
+const ORNAMENT_GUARD_AROUND_SEC = 0.1;
+
+/**
+ * 0-1 per frame of a note: how much of it is a quick ornament — a grace note, a turn, a flick up to
+ * the next note and back, 40-150ms, too short or too smooth to be split out as a note of its own
+ * (splitOrnaments needs 50ms held within ±0.35 of a level). Inside the note, its drift correction,
+ * narrowing and lock read the ornament as wobble and pulled it onto the note's center: on the
+ * owner's takes, 31 of 347 such turns lost more than half of their size (2026-12-24, "it pulls the
+ * word instead of the run"). Guarded, the ornament keeps its shape and moves with its note, so it
+ * lands on pitch wherever the note does. Read on the pitch track lightly smoothed (±10ms), not on
+ * the note's ±40ms-smoothed `semis`, which flattens a 60ms flick to half its size. Edges eased over
+ * ±20ms. On synthetic singing with a known melody, ornaments landing on their own note went from
+ * 61% to 70%.
+ */
+function ornamentGuard(sung: ArrayLike<number>, center: number, frameSec: number): Float32Array {
+  const n = sung.length;
+  const mask = new Float32Array(n);
+  const around = Math.max(1, Math.round(ORNAMENT_GUARD_AROUND_SEC / frameSec));
+  for (let i = 0; i < n;) {
+    const side = Math.sign(sung[i] - center);
+    if (Math.abs(sung[i] - center) <= ORNAMENT_GUARD_EDGE) {
+      i++;
+      continue;
+    }
+    let j = i;
+    let peak = 0;
+    while (j < n && (sung[j] - center) * side > ORNAMENT_GUARD_EDGE) {
+      peak = Math.max(peak, (sung[j] - center) * side);
+      j++;
+    }
+    if (peak >= ORNAMENT_GUARD_PEAK && (j - i) * frameSec <= ORNAMENT_GUARD_SEC) {
+      let opposite = 0;
+      for (let k = Math.max(0, i - around); k < Math.min(n, j + around); k++) {
+        opposite = Math.max(opposite, (center - sung[k]) * side);
+      }
+      if (opposite < 0.5 * peak) mask.fill(1, i, j);
+    }
+    i = j;
+  }
+  const ease = Math.max(1, Math.round(0.02 / frameSec));
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let m = 0;
+    for (let k = Math.max(0, i - ease); k <= Math.min(n - 1, i + ease); k++) {
+      m = Math.max(m, mask[k] * (1 - Math.abs(k - i) / (ease + 1)));
+    }
+    out[i] = m;
   }
   return out;
 }
