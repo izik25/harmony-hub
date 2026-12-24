@@ -30,6 +30,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <string>
 #include <thread>
 #include <time.h>
@@ -67,13 +68,103 @@ inline int16_t toPcm16(float x) {
     return static_cast<int16_t>(std::lrintf(x * 32767.0f));
 }
 
+// The headphone mix (song + voice) is held under this. A mastered karaoke track already peaks
+// near full scale, so the voice on top of it went past 1.0 and the phone clipped it hard: the
+// crackle the owner heard while singing (2026-12-24). A limiter with no lookahead: its gain drops
+// on the very sample that would go over and comes back over ~80ms, so it adds no delay.
+constexpr float kMixCeiling = 0.89f;  // -1 dBFS
+constexpr float kMixReleaseSeconds = 0.08f;
+
 // ---- Backing track -------------------------------------------------------------------------
 
 struct Backing {
     std::vector<int16_t> pcm;  // stereo, interleaved
     int rate = 48000;
+    int sourceRate = 48000;    // the file's own rate, before resampleStereo
     int64_t frames() const { return static_cast<int64_t>(pcm.size() / 2); }
 };
+
+double besselI0(double x) {
+    double sum = 1, term = 1;
+    for (int k = 1; k < 40; k++) {
+        term *= (x / (2 * k)) * (x / (2 * k));
+        sum += term;
+        if (term < 1e-12 * sum) break;
+    }
+    return sum;
+}
+
+// The song at the stream's rate, once, while it loads. Most karaoke files are 44.1kHz and the
+// stream runs at 48kHz; the callback used to bridge that with a straight line between samples,
+// which folds the music's highs back down as a gritty haze over cymbals and sibilants. This is a
+// proper windowed-sinc (Kaiser) filter, run before the song plays, so it costs the ears nothing.
+std::vector<int16_t> resampleStereo(const std::vector<int16_t> &src, int from, int to) {
+    const int64_t inFrames = static_cast<int64_t>(src.size() / 2);
+    if (from == to || inFrames == 0) return src;
+    const int64_t g = std::gcd(from, to);
+    const int64_t up = to / g, down = from / g;  // output frame j sits at source frame j*down/up
+    const int phases = static_cast<int>(std::min<int64_t>(up, 4096));
+    constexpr int kHalf = 24;
+    constexpr int kTaps = 2 * kHalf;
+    constexpr double kBeta = 7.0;  // ~70 dB stopband
+    // Cut-off in cycles per source sample: below the lower of the two Nyquists, with room for the
+    // filter's transition band.
+    const double fc = 0.5 * std::min(1.0, static_cast<double>(to) / from) * 0.92;
+    const double i0Beta = besselI0(kBeta);
+    std::vector<float> table(static_cast<size_t>(phases) * kTaps);
+    for (int p = 0; p < phases; p++) {
+        const double frac = static_cast<double>(p) / phases;
+        double sum = 0;
+        for (int k = 0; k < kTaps; k++) {
+            const double t = (k - kHalf + 1) - frac;  // distance from the output point, in samples
+            const double x = 2 * fc * t;
+            const double sinc = std::fabs(x) < 1e-9 ? 1.0 : std::sin(M_PI * x) / (M_PI * x);
+            const double w = t / kHalf;
+            const double win = std::fabs(w) >= 1 ? 0 : besselI0(kBeta * std::sqrt(1 - w * w)) / i0Beta;
+            table[p * kTaps + k] = static_cast<float>(2 * fc * sinc * win);
+            sum += table[p * kTaps + k];
+        }
+        for (int k = 0; k < kTaps; k++) table[p * kTaps + k] /= static_cast<float>(sum);  // DC gain 1
+    }
+    const int64_t outFrames = inFrames * up / down;
+    std::vector<int16_t> out(static_cast<size_t>(outFrames) * 2);
+    const int16_t *s = src.data();
+    for (int64_t j = 0; j < outFrames; j++) {
+        int64_t i0 = (j * down) / up;
+        int64_t phase = (j * down) % up;
+        if (phases != up) {
+            phase = (phase * phases + up / 2) / up;
+            if (phase == phases) { phase = 0; i0++; }
+        }
+        const float *h = &table[phase * kTaps];
+        const int64_t first = i0 - kHalf + 1;
+        float l = 0, r = 0;
+        if (first >= 0 && first + kTaps <= inFrames) {
+            const int16_t *x = s + first * 2;
+            for (int k = 0; k < kTaps; k++) {
+                l += h[k] * x[2 * k];
+                r += h[k] * x[2 * k + 1];
+            }
+        } else {
+            for (int k = 0; k < kTaps; k++) {
+                const int64_t i = first + k;
+                if (i < 0 || i >= inFrames) continue;
+                l += h[k] * s[2 * i];
+                r += h[k] * s[2 * i + 1];
+            }
+        }
+        // A loud master can come out a hair over full scale between its original samples:
+        // rounded into the top 5% instead of cut flat.
+        auto fit = [](float v) {
+            float a = std::fabs(v) / 32768.0f;
+            if (a > 0.95f) a = 0.95f + 0.05f * std::tanh((a - 0.95f) / 0.05f);
+            return static_cast<int16_t>(std::lrintf(std::copysign(a, v) * 32767.0f));
+        };
+        out[j * 2] = fit(l);
+        out[j * 2 + 1] = fit(r);
+    }
+    return out;
+}
 
 // ---- Recording FIFO: callback -> writer thread (single producer, single consumer) -------------
 
@@ -123,30 +214,71 @@ Engine *gEngine = nullptr;
 class MonitorQueue {
 public:
     static constexpr int kSize = 1 << 14;
+    static constexpr int kFade = 96;  // 2ms: a skip crossfades over this instead of jumping
     void push(const float *v, int n) {
         for (int i = 0; i < n; i++) mBuf[(mWrite + i) & (kSize - 1)] = v[i];
         mWrite += n;
-        if (available() > kSize - 4) mPos = static_cast<double>(mWrite - kSize / 2);
+        if (available() > kSize - 4) {
+            mPos = static_cast<double>(mWrite - kSize / 2);
+            mFadeLeft = 0;
+        }
     }
     double available() const { return static_cast<double>(mWrite) - mPos; }
     // The next sample at `step` frames per sample, interpolated. False when the queue is dry.
     bool read(double step, float &out) {
         const int64_t i0 = static_cast<int64_t>(mPos);
-        if (i0 + 1 >= mWrite) return false;
-        const float f = static_cast<float>(mPos - static_cast<double>(i0));
-        const float a = mBuf[i0 & (kSize - 1)], b = mBuf[(i0 + 1) & (kSize - 1)];
-        out = a + (b - a) * f;
+        if (i0 + 2 >= mWrite) return false;
+        float v = at(mPos);
+        if (mFadeLeft > 0) {
+            if (mWrite - static_cast<int64_t>(mFadeFrom) > kSize - 8) {
+                mFadeLeft = 0;  // the old stretch is about to be overwritten
+            } else {
+                const float old = static_cast<float>(mFadeLeft) / kFade;
+                v += (at(mFadeFrom) - v) * old;
+                mFadeFrom += step;
+                mFadeLeft--;
+            }
+        }
+        out = v;
         mPos += step;
         return true;
     }
-    // Skips ahead so only `keep` frames are left (a backlog after start-up or a stall).
-    void keepOnly(double keep) { mPos = std::max(mPos, static_cast<double>(mWrite) - keep); }
-    void clear() { mPos = static_cast<double>(mWrite); }
+    // Skips ahead so only `keep` frames are left (a backlog after start-up or a stall). The voice
+    // crossfades from where it was to where it jumps to: a straight jump is a click.
+    bool keepOnly(double keep) {
+        const double to = static_cast<double>(mWrite) - keep;
+        if (to <= mPos) return false;
+        if (mFadeLeft == 0) mFadeFrom = mPos;
+        mFadeLeft = kFade;
+        mPos = to;
+        return true;
+    }
+    void clear() {
+        mPos = static_cast<double>(mWrite);
+        mFadeLeft = 0;
+    }
 
 private:
+    // Between samples by a 4-point (Catmull-Rom) curve. The queue is read a hair off 1.0, so the
+    // point between samples keeps sliding; a straight line between two samples dulls the highs
+    // by a different amount at every point and that wobble is heard as grit on the voice. The
+    // curve needs one sample more ahead, 0.02ms.
+    float at(double p) const {
+        const int64_t i = static_cast<int64_t>(p);
+        const float t = static_cast<float>(p - static_cast<double>(i));
+        const float xm1 = mBuf[(i - 1) & (kSize - 1)], x0 = mBuf[i & (kSize - 1)];
+        const float x1 = mBuf[(i + 1) & (kSize - 1)], x2 = mBuf[(i + 2) & (kSize - 1)];
+        const float c1 = 0.5f * (x1 - xm1);
+        const float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
+        const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+        return ((c3 * t + c2) * t + c1) * t + x0;
+    }
+
     float mBuf[kSize] = {};
     int64_t mWrite = 0;
     double mPos = 0;
+    double mFadeFrom = 0;
+    int mFadeLeft = 0;
 };
 
 class Engine : public oboe::AudioStreamDataCallback, public oboe::AudioStreamErrorCallback {
@@ -182,6 +314,9 @@ public:
     std::atomic<float> monitorLift{1};
     std::atomic<int> monitorCushion{0};
     std::atomic<int> outputVariant{0};  // which openOutputLocked variant got the fast path; -1 none
+    std::atomic<int64_t> monitorSkips{0};    // backlog skips (each one a stall the voice jumped)
+    std::atomic<int64_t> mixOverSamples{0};  // mix samples that would have gone past full scale
+    std::atomic<float> mixGainMin{1};        // the mix limiter's deepest cut
     // A pair (mic frame index, output frame index) the monitor just joined: the mic frame that
     // went out as that output frame. Both stream timestamps turn it into the real mic-to-ears
     // delay (monitorLatencyLocked).
@@ -205,6 +340,10 @@ public:
         mWindowPasses = 0;
         mPasses = 0;
         mHold = 0;
+        mRecover = 0;
+        mMixEnv = 0;
+        mMixRelease = std::exp(-1.0f / (kMixReleaseSeconds * output->getSampleRate()));
+        mixGainMin.store(1);
         mEnv = 0;
         mLift = 2.0f;
         mSumSq = 0;
@@ -250,7 +389,7 @@ public:
         }
         if (cmdStart.exchange(false)) {
             const double from = cmdFrom.load();
-            if (!std::isnan(from) && b) mSrcPos = std::max(0.0, from) * b->rate;
+            if (!std::isnan(from) && b) mSrcPos = std::round(std::max(0.0, from) * b->rate);
             segStart.inputFrame = inBefore;
             segStart.outputFrame = output->getFramesWritten();
             segStart.backingSeconds = b ? mSrcPos / b->rate : (std::isnan(from) ? 0 : from);
@@ -299,8 +438,11 @@ public:
         mQueue.push(mMono.data(), got);
         const double need = numFrames * mStep + mCushion;
         if (mQueue.available() > need + rate * 0.02) {
-            if (mPasses > 8) monitorDropped.fetch_add(static_cast<int64_t>(mQueue.available() - need));
-            mQueue.keepOnly(need);
+            const double backlog = mQueue.available() - need;
+            if (mQueue.keepOnly(need) && mPasses > 8) {
+                monitorDropped.fetch_add(static_cast<int64_t>(backlog));
+                monitorSkips.fetch_add(1);
+            }
         }
         const double queued = mQueue.available();
         if (queued > 0) {
@@ -316,11 +458,14 @@ public:
         const bool mon = monitorOn.load(std::memory_order_relaxed);
         const float mg = monitorGain.load(std::memory_order_relaxed);
         bool dry = false;
+        int64_t over = 0;
+        float gainMin = mixGainMin.load(std::memory_order_relaxed);
         for (int i = 0; i < numFrames; i++) {
             float l = 0, r = 0;
             if (play) {
                 const int64_t i0 = static_cast<int64_t>(mSrcPos);
                 if (i0 >= 0 && i0 + 1 < total) {
+                    // At the stream's rate (resampleStereo) the step is exactly 1 and f is 0.
                     const float f = static_cast<float>(mSrcPos - i0);
                     const int16_t *p = &b->pcm[i0 * 2];
                     l = ((1 - f) * p[0] + f * p[2]) * (bg / 32768.0f);
@@ -330,17 +475,34 @@ public:
             }
             float v;
             if (mQueue.read(mStep, v)) {
+                if (mRecover > 0) {
+                    // Back after running dry: crossfade in from the faded hold, not a jump.
+                    mHold *= 0.97f;
+                    v += (mHold - v) * (static_cast<float>(mRecover) / kRecover);
+                    mRecover--;
+                }
                 mHold = v;
             } else {
                 dry = true;  // ran dry: fade the last sample out instead of a click
                 mHold *= 0.97f;
                 v = mHold;
+                mRecover = kRecover;
             }
             if (mon) {
                 const float lift = liftFrom + (mLift - liftFrom) * (static_cast<float>(i) / numFrames);
                 const float m = softLimit(v * lift * mg);
                 l += m;
                 r += m;
+            }
+            // The mix limiter (kMixCeiling).
+            const float pk = std::max(std::fabs(l), std::fabs(r));
+            if (pk > 1.0f) over++;
+            mMixEnv = pk > mMixEnv ? pk : mMixEnv * mMixRelease;
+            if (mMixEnv > kMixCeiling) {
+                const float g = kMixCeiling / mMixEnv;
+                l *= g;
+                r *= g;
+                gainMin = std::min(gainMin, g);
             }
             if (outCh >= 2) {
                 out[i * outCh] = l;
@@ -351,6 +513,8 @@ public:
             }
         }
         if (b) positionSeconds.store(mSrcPos / b->rate, std::memory_order_relaxed);
+        if (over) mixOverSamples.fetch_add(over, std::memory_order_relaxed);
+        mixGainMin.store(gainMin, std::memory_order_relaxed);
 
         // Steering the queue: over each ~0.1s window, the lowest the queue got after a pass is
         // its real slack. More slack than the cushion is delay, read off by speeding up a little
@@ -363,8 +527,11 @@ public:
         }
         mWindowMin = std::min(mWindowMin, mQueue.available());
         if (++mWindowPasses * numFrames >= rate / 10) {
+            // Within a quarter millisecond of the cushion the queue is read at exactly 1.0: the
+            // voice then passes sample for sample, with nothing between samples to smear.
             const double slack = mWindowMin - mCushion;
-            mStep = 1.0 + std::max(-0.004, std::min(0.004, slack / (0.25 * rate)));
+            const double off = slack < 0 ? slack : std::max(0.0, slack - kSteerBand);
+            mStep = 1.0 + std::max(-0.004, std::min(0.004, off / (0.25 * rate)));
             mWindowMin = 1e9;
             mWindowPasses = 0;
         }
@@ -393,7 +560,7 @@ public:
 
     void setSourcePosition(double seconds) {
         Backing *b = backing.load();
-        if (b) mSrcPos = seconds * b->rate;
+        if (b) mSrcPos = std::round(seconds * b->rate);  // whole frames: the read stays exact
     }
 
     static double monotonicSeconds() {
@@ -410,7 +577,12 @@ private:
     double mWindowMin = 1e9;  // the queue's low point in the current steering window
     int mWindowPasses = 0;
     int64_t mPasses = 0;
+    static constexpr double kSteerBand = 12;  // frames
+    static constexpr int kRecover = 48;       // frames to crossfade back in after running dry
     float mHold = 0;
+    int mRecover = 0;
+    float mMixEnv = 0;        // the mix limiter's peak envelope
+    float mMixRelease = 0.9997f;
     float mEnv = 0;           // the mic's peak envelope
     float mLift = 2.0f;       // the leveller's gain
     double mSumSq = 0;
@@ -430,6 +602,7 @@ std::unique_ptr<Backing> gBacking;   // owned here, published to the callback th
 std::unique_ptr<Backing> gLoading;   // being decoded
 int64_t gLoadingSkip = 0;            // leading frames still to drop (negative first timestamp)
 bool gLoadingFirst = true;
+int gLoadEpoch = 0;                  // bumped by every begin and unload: a commit from before is stale
 
 // The segment being recorded, filled by the writer thread from the FIFO.
 std::mutex gSegLock;
@@ -582,6 +755,8 @@ bool openLocked() {
     e.generation.fetch_add(1);
     e.monitorDropped.store(0);
     e.monitorStarved.store(0);
+    e.monitorSkips.store(0);
+    e.mixOverSamples.store(0);
 
     oboe::Result r = gInput->requestStart();
     if (r == oboe::Result::OK) r = gOutput->requestStart();
@@ -808,7 +983,7 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(nativeInfo)(JNIEnv *env, jclass) {
     Engine &e = engine();
     const bool open = isOpenLocked();
     auto xr = open ? gOutput->getXRunCount() : oboe::ResultWithValue<int32_t>(oboe::Result::ErrorNull);
-    double v[25] = {
+    double v[29] = {
         streamLatencyMs(gInput),
         streamLatencyMs(gOutput),
         open ? (double) gOutput->getSampleRate() : -1,
@@ -834,9 +1009,13 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(nativeInfo)(JNIEnv *env, jclass) {
         (double) e.monitorLift.load(),
         (double) e.monitorCushion.load(),
         (double) e.outputVariant.load(),
+        (double) e.monitorSkips.load(),
+        (double) e.mixOverSamples.load(),
+        (double) e.mixGainMin.load(),
+        gBacking ? (double) gBacking->sourceRate : -1,
     };
-    jdoubleArray arr = env->NewDoubleArray(25);
-    env->SetDoubleArrayRegion(arr, 0, 25, v);
+    jdoubleArray arr = env->NewDoubleArray(29);
+    env->SetDoubleArrayRegion(arr, 0, 29, v);
     return arr;
 }
 
@@ -854,6 +1033,8 @@ JNIEXPORT void JNICALL JNI_FN(nativeBackingBegin)(JNIEnv *, jclass, jint rate) {
     std::lock_guard<std::mutex> lock(gLock);
     gLoading = std::make_unique<Backing>();
     gLoading->rate = rate;
+    gLoading->sourceRate = rate;
+    gLoadEpoch++;
     gLoading->pcm.reserve(static_cast<size_t>(rate) * 2 * 240);
     gLoadingSkip = 0;
     gLoadingFirst = true;
@@ -903,16 +1084,31 @@ JNIEXPORT void JNICALL JNI_FN(nativeBackingAppend)(JNIEnv *env, jclass, jobject 
 // Swaps the decoded track in (never while a take is recording) and opens the stream so a take can
 // start the moment it's asked to. Returns its length in seconds, or -1.
 JNIEXPORT jdouble JNICALL JNI_FN(nativeBackingCommit)(JNIEnv *, jclass) {
+    std::unique_ptr<Backing> loaded;
+    int target = 48000;  // what Android's low-latency output runs at; the open stream's rate wins
+    int epoch;
+    {
+        std::lock_guard<std::mutex> lock(gLock);
+        if (!gLoading || gLoading->pcm.empty() || engine().recording.load()) {
+            gLoading.reset();
+            return -1;
+        }
+        loaded = std::move(gLoading);
+        if (isOpenLocked()) target = gOutput->getSampleRate();
+        epoch = gLoadEpoch;
+    }
+    // On the loader thread, outside the lock: the monitor and the page carry on meanwhile.
+    if (loaded->rate != target) {
+        loaded->pcm = resampleStereo(loaded->pcm, loaded->rate, target);
+        loaded->rate = target;
+    }
     std::lock_guard<std::mutex> lock(gLock);
     Engine &e = engine();
-    if (!gLoading || gLoading->pcm.empty() || e.recording.load()) {
-        gLoading.reset();
-        return -1;
-    }
+    if (epoch != gLoadEpoch || e.recording.load()) return -1;  // unloaded or reloaded meanwhile
     e.playing.store(false);
     e.backing.store(nullptr);
     std::this_thread::sleep_for(std::chrono::milliseconds(30));  // any callback using the old one ends
-    gBacking = std::move(gLoading);
+    gBacking = std::move(loaded);
     e.backing.store(gBacking.get());
     e.setSourcePosition(0);
     const double seconds = gBacking->frames() / static_cast<double>(gBacking->rate);
@@ -924,6 +1120,7 @@ JNIEXPORT void JNICALL JNI_FN(nativeBackingUnload)(JNIEnv *, jclass) {
     std::lock_guard<std::mutex> lock(gLock);
     Engine &e = engine();
     gLoading.reset();
+    gLoadEpoch++;
     if (e.recording.load()) stopSegmentLocked(nullptr);
     e.playing.store(false);
     e.backing.store(nullptr);
