@@ -46,7 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class NativeMonitorPlugin extends Plugin {
 
     /** What the site checks before using anything past the monitor. */
-    private static final int ENGINE_VERSION = 9;
+    private static final int ENGINE_VERSION = 10;
 
     static {
         System.loadLibrary("native-monitor");

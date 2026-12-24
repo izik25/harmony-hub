@@ -781,22 +781,33 @@ bool openLocked() {
     // The direct (exclusive) path to the headphones is ~20ms faster than Android's mixer on a USB
     // headset (11ms against 35ms mic-to-ears, 2026-12-24), but a USB headset takes one stream at a
     // time: while anything else plays into it, or for ~3s after (Android's standby), the direct
-    // path is refused and the mixer is handed out instead. Ask once more when that has passed,
-    // and twice more later, never while a segment is recording (a reopen is a short gap in the ears).
+    // path is refused and the mixer is handed out instead. Our own shared stream is one of those
+    // "anything else": while it plays, the mixer keeps the headset, so closing it and asking at
+    // once is refused every time (app 1.8/1.9, 2026-12-24). So: close, let the mixer go to standby
+    // in silence, then ask. Up to three times, never while a segment is recording (each costs a
+    // few seconds without hearing yourself). A record press during the silence opens at once.
     const int serial = ++gOpenSerial;
     if (gOutput->getSharingMode() != oboe::SharingMode::Exclusive && gExclusiveTries < 3) {
-        static constexpr int kWaits[] = {4, 6, 10};  // seconds after each open: at 4, 10, 20
-        const int wait = kWaits[gExclusiveTries];
+        static constexpr int kWait = 4;     // seconds on the mixer first (the 3s diag sees it)
+        static constexpr int kSilence = 4;  // Android puts an idle mixer to standby after 3s
         gExclusiveTries++;
-        std::thread([serial, wait] {
-            std::this_thread::sleep_for(std::chrono::seconds(wait));
+        std::thread([serial] {
+            std::this_thread::sleep_for(std::chrono::seconds(kWait));
+            {
+                std::lock_guard<std::mutex> lock(gLock);
+                if (serial != gOpenSerial || !isOpenLocked() || !neededLocked()) return;
+                if (engine().recording.load()) return;
+                if (gOutput->getSharingMode() == oboe::SharingMode::Exclusive) return;
+                LOGI("closing to let the mixer free the headset");
+                engine().outputRetries.fetch_add(1);
+                closeLocked();
+            }
+            std::this_thread::sleep_for(std::chrono::seconds(kSilence));
             std::lock_guard<std::mutex> lock(gLock);
-            if (serial != gOpenSerial || !isOpenLocked() || !neededLocked()) return;
-            if (engine().recording.load()) return;
-            if (gOutput->getSharingMode() == oboe::SharingMode::Exclusive) return;
+            // Anything that opened meanwhile (a record press) bumped the serial: that open stands.
+            if (serial != gOpenSerial || isOpenLocked() || !neededLocked()) return;
             LOGI("asking again for the direct output path");
-            engine().outputRetries.fetch_add(1);
-            openLocked();
+            if (!openLocked()) engine().reopenSoon();
         }).detach();
     }
     return true;

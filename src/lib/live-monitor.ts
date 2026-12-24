@@ -100,7 +100,7 @@ export async function openLiveMonitor(
     // again when it closes, with the whole session's counts and the mic's level while singing.
     const opened = Date.now();
     const report = setTimeout(() => sendAudioDiagnostics("monitor"), 3000);
-    // After the engine's last ask for the direct output path (audio_engine.cpp: at 4, 10, 20s).
+    // After the engine's last ask for the direct output path (audio_engine.cpp: reopens at 8, 16, 24s).
     const settled = setTimeout(() => sendAudioDiagnostics("monitor-settled"), 25000);
     let stopped = false;
     return {
