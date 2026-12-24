@@ -26,6 +26,13 @@ export function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw new DOMException("aborted", "AbortError");
 }
 
+/**
+ * A keyframe every second in what MediaRecorder writes. Left to itself Chrome puts one every 3–7s,
+ * and a seek has to decode from the last keyframe: on a phone that's slow enough that a scrub in
+ * Studio couldn't keep the picture up with the sound. Browsers without the option ignore it.
+ */
+export const SEEKABLE_KEYFRAMES = { videoKeyFrameIntervalDuration: 1000 } as MediaRecorderOptions;
+
 export function pickSupportedMimeType(): string {
   const candidates = [
     "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
@@ -171,7 +178,11 @@ export async function renderCoverVideo(params: {
   ]);
 
   const mimeType = pickSupportedMimeType();
-  const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 4_000_000 });
+  const recorder = new MediaRecorder(combined, {
+    ...SEEKABLE_KEYFRAMES,
+    mimeType,
+    videoBitsPerSecond: 4_000_000,
+  });
   const chunks: Blob[] = [];
   recorder.ondataavailable = (e) => {
     if (e.data.size > 0) chunks.push(e.data);

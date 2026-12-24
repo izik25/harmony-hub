@@ -262,7 +262,19 @@ function useMicCapture(active: boolean, monitor: boolean, nativeMic: boolean) {
             toast.error(i18n.t("record.micDenied"));
             return;
           }
-          const ctx = new AudioContext({ latencyHint: "playback" });
+          // On no output device: a context that plays into the headphones (even silence) holds
+          // the USB headset open, and Android then can't give the engine its direct fast path
+          // to it: mic-to-ears 35ms instead of 11ms on the owner's phone (2026-12-24). Browsers
+          // without sink options ignore the field (or refuse it) and open the default output.
+          let ctx: AudioContext;
+          try {
+            ctx = new AudioContext({
+              latencyHint: "playback",
+              sinkId: { type: "none" },
+            } as AudioContextOptions);
+          } catch {
+            ctx = new AudioContext({ latencyHint: "playback" });
+          }
           silentCtxRef.current = ctx;
           ctx.resume().catch(() => {});
           streamRef.current = ctx.createMediaStreamDestination().stream;

@@ -317,6 +317,7 @@ public:
     std::atomic<int64_t> monitorSkips{0};    // backlog skips (each one a stall the voice jumped)
     std::atomic<int64_t> mixOverSamples{0};  // mix samples that would have gone past full scale
     std::atomic<float> mixGainMin{1};        // the mix limiter's deepest cut
+    std::atomic<int> outputRetries{0};       // reopens asking again for the direct output path
     // A pair (mic frame index, output frame index) the monitor just joined: the mic frame that
     // went out as that output frame. Both stream timestamps turn it into the real mic-to-ears
     // delay (monitorLatencyLocked).
@@ -603,6 +604,10 @@ std::unique_ptr<Backing> gLoading;   // being decoded
 int64_t gLoadingSkip = 0;            // leading frames still to drop (negative first timestamp)
 bool gLoadingFirst = true;
 int gLoadEpoch = 0;                  // bumped by every begin and unload: a commit from before is stale
+int gOpenSerial = 0;                 // bumped by every open: a pending retry from before is stale
+int gExclusiveTries = 0;             // fast-path retries in this session (reset on a full close)
+bool neededLocked();
+bool openLocked();
 
 // The segment being recorded, filled by the writer thread from the FIFO.
 std::mutex gSegLock;
@@ -772,6 +777,27 @@ bool openLocked() {
          mmapUsed(gInput.get()),
          gOutput->getSharingMode() == oboe::SharingMode::Exclusive ? "exclusive" : "shared",
          mmapUsed(gOutput.get()));
+
+    // The direct (exclusive) path to the headphones is ~20ms faster than Android's mixer on a USB
+    // headset (11ms against 35ms mic-to-ears, 2026-12-24), but a USB headset takes one stream at a
+    // time: while anything else plays into it, or for ~3s after (Android's standby), the direct
+    // path is refused and the mixer is handed out instead. Ask once more when that has passed,
+    // and again later, never while a segment is recording (a reopen is a short gap in the ears).
+    const int serial = ++gOpenSerial;
+    if (gOutput->getSharingMode() != oboe::SharingMode::Exclusive && gExclusiveTries < 2) {
+        const int wait = gExclusiveTries == 0 ? 4 : 10;
+        gExclusiveTries++;
+        std::thread([serial, wait] {
+            std::this_thread::sleep_for(std::chrono::seconds(wait));
+            std::lock_guard<std::mutex> lock(gLock);
+            if (serial != gOpenSerial || !isOpenLocked() || !neededLocked()) return;
+            if (engine().recording.load()) return;
+            if (gOutput->getSharingMode() == oboe::SharingMode::Exclusive) return;
+            LOGI("asking again for the direct output path");
+            engine().outputRetries.fetch_add(1);
+            openLocked();
+        }).detach();
+    }
     return true;
 }
 
@@ -784,6 +810,9 @@ bool refreshLocked() {
     if (neededLocked()) return isOpenLocked() || openLocked();
     if (isOpenLocked()) closeLocked();
     stopWriter();
+    gExclusiveTries = 0;
+    gOpenSerial++;
+    engine().outputRetries.store(0);
     return true;
 }
 
@@ -983,7 +1012,7 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(nativeInfo)(JNIEnv *env, jclass) {
     Engine &e = engine();
     const bool open = isOpenLocked();
     auto xr = open ? gOutput->getXRunCount() : oboe::ResultWithValue<int32_t>(oboe::Result::ErrorNull);
-    double v[29] = {
+    double v[30] = {
         streamLatencyMs(gInput),
         streamLatencyMs(gOutput),
         open ? (double) gOutput->getSampleRate() : -1,
@@ -1013,9 +1042,10 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(nativeInfo)(JNIEnv *env, jclass) {
         (double) e.mixOverSamples.load(),
         (double) e.mixGainMin.load(),
         gBacking ? (double) gBacking->sourceRate : -1,
+        (double) e.outputRetries.load(),
     };
-    jdoubleArray arr = env->NewDoubleArray(29);
-    env->SetDoubleArrayRegion(arr, 0, 29, v);
+    jdoubleArray arr = env->NewDoubleArray(30);
+    env->SetDoubleArrayRegion(arr, 0, 30, v);
     return arr;
 }
 

@@ -1,4 +1,4 @@
-import { pickSupportedMimeType } from "./video-synthesis";
+import { pickSupportedMimeType, SEEKABLE_KEYFRAMES } from "./video-synthesis";
 
 /**
  * Opens the user-facing selfie camera — a small picture-in-picture self-view over whatever else
@@ -30,6 +30,7 @@ export function buildCombinedRecorder(
   if (options.pictureOnly) {
     const mimeType = pickPictureOnlyMimeType();
     const recorder = new MediaRecorder(new MediaStream(camStream.getVideoTracks()), {
+      ...SEEKABLE_KEYFRAMES,
       mimeType,
       videoBitsPerSecond: 2_500_000,
     });
@@ -38,6 +39,7 @@ export function buildCombinedRecorder(
   const combined = new MediaStream([...camStream.getVideoTracks(), ...micStream.getAudioTracks()]);
   const mimeType = pickSupportedMimeType();
   const recorder = new MediaRecorder(combined, {
+    ...SEEKABLE_KEYFRAMES,
     mimeType,
     videoBitsPerSecond: 2_500_000,
     audioBitsPerSecond: 128_000,

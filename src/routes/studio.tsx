@@ -57,6 +57,7 @@ import {
 import { applyStyle, isVocalStyle, styleTuning, type VocalStyle } from "@/lib/vocal-styles";
 import { analyzeSong, measureLoudness, momentaryLoudness, NOTE_NAMES } from "@/lib/song-analysis";
 import { applyVocalPrep } from "@/lib/vocal-prep";
+import { createVideoFollower, followVideo, type VideoFollower } from "@/lib/video-follow";
 import {
   applyMix,
   buildChain,
@@ -382,6 +383,8 @@ function StudioPage() {
   // Context time the stems (re)start at, until the camera video has been started to match them —
   // see tick. null once it's running.
   const heardFromRef = useRef<number | null>(null);
+  // How the camera picture is kept on the sound (video-follow.ts), incl. this device's seek cost.
+  const videoFollowerRef = useRef<VideoFollower>(createVideoFollower());
   const rafIdRef = useRef<number | null>(null);
   // Untouched copy of the currently-loaded take's channel data, captured once right after decode
   // (see the load effect below) — every destructive pass (runPitchCorrection, applyMaster)
@@ -527,6 +530,8 @@ function StudioPage() {
     }
     audioClockRef.current = null;
     heardFromRef.current = null;
+    // A seek the picture was waiting on is no measure of seek cost once playback stops.
+    videoFollowerRef.current.pending = null;
   };
 
   // Playing/ticking state is managed entirely from here rather than Tone.Player's `onstop`
@@ -546,33 +551,17 @@ function StudioPage() {
     }
     setCurrentTime(positionRef.current);
     // The camera video follows what's actually coming out of the speaker — the stems' position
-    // minus the output latency — rather than running on its own clock: started only once the
-    // stems are audible, hard-seeked on a big jump, and steered by playback rate on small drift
-    // so lips and voice stay together without the picture stuttering.
+    // minus the output latency — rather than running on its own clock: held until the stems are
+    // audible, then kept on them by followVideo (a jump seeks ahead by what a seek costs on this
+    // device and waits there; small drift is steered by playback rate), so lips and voice stay
+    // together and a scrub never leaves the picture chasing the sound.
     const video = draftVideoRef.current;
     if (video) {
       const latency = outputLatencySeconds();
       const heard = Math.max(0, positionRef.current - latency * rate);
       const heardFrom = heardFromRef.current;
-      if (heardFrom != null) {
-        if (now >= heardFrom + latency) {
-          heardFromRef.current = null;
-          video.currentTime = heard;
-          video.play().catch(() => {});
-        }
-      } else if (video.paused && !video.seeking && !video.ended && video.readyState >= 2) {
-        // A fresh element (the picture moved between the clean screen and Studio) joins in.
-        video.currentTime = heard;
-        video.play().catch(() => {});
-      } else if (!video.paused && !video.seeking) {
-        const drift = video.currentTime - heard;
-        if (Math.abs(drift) > 0.3) {
-          video.currentTime = heard;
-        } else {
-          const steer = Math.abs(drift) > 0.02 ? clamp(1 - drift * 2, 0.9, 1.1) : 1;
-          video.playbackRate = rate * steer;
-        }
-      }
+      if (heardFrom != null && now >= heardFrom + latency) heardFromRef.current = null;
+      if (heardFromRef.current == null) followVideo(video, videoFollowerRef.current, heard, rate);
     }
     const stopAt = trimPlaybackRef.current
       ? trimRange(editRef.current, durationRef.current).end

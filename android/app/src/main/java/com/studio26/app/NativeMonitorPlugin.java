@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class NativeMonitorPlugin extends Plugin {
 
     /** What the site checks before using anything past the monitor. */
-    private static final int ENGINE_VERSION = 7;
+    private static final int ENGINE_VERSION = 8;
 
     static {
         System.loadLibrary("native-monitor");
@@ -321,6 +321,7 @@ public class NativeMonitorPlugin extends Plugin {
         ret.put("mixOverSamples", v[26]);
         ret.put("mixGainMinDb", db(v[27]));
         ret.put("backingRate", v[28]);
+        ret.put("outputRetries", v[29]);
         ret.put("route", route());
         ret.put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);
         ret.put("android", android.os.Build.VERSION.SDK_INT);

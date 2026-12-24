@@ -1,4 +1,9 @@
-import { abortPromise, pickSupportedMimeType, throwIfAborted } from "./video-synthesis";
+import {
+  abortPromise,
+  pickSupportedMimeType,
+  SEEKABLE_KEYFRAMES,
+  throwIfAborted,
+} from "./video-synthesis";
 
 /**
  * Video-level analogue of audio-splice.ts's pause/rewind/fix operations, with the same three-
@@ -68,7 +73,11 @@ async function captureSequence(segments: Segment[]): Promise<{ blob: Blob; secon
   ]);
 
   const mimeType = pickSupportedMimeType();
-  const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 2_500_000 });
+  const recorder = new MediaRecorder(combined, {
+    ...SEEKABLE_KEYFRAMES,
+    mimeType,
+    videoBitsPerSecond: 2_500_000,
+  });
   const chunks: Blob[] = [];
   recorder.ondataavailable = (e) => {
     if (e.data.size > 0) chunks.push(e.data);
@@ -227,6 +236,7 @@ export async function renderPerformanceVideo(params: {
 
   const mimeType = pickSupportedMimeType();
   const recorder = new MediaRecorder(combined, {
+    ...SEEKABLE_KEYFRAMES,
     mimeType,
     videoBitsPerSecond: 2_500_000,
     audioBitsPerSecond: 128_000,
