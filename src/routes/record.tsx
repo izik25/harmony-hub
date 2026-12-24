@@ -1286,7 +1286,10 @@ function RecordPage() {
       const recordingStream = stream.current;
       const usingCamera = cameraEnabled && !!effectiveCamStreamRef.current;
       const recorder = usingCamera
-        ? buildCombinedRecorder(recordingStream, effectiveCamStreamRef.current!).recorder
+        ? buildCombinedRecorder(recordingStream, effectiveCamStreamRef.current!, {
+            // A native take's vocal is the engine's; the page's own audio is a silent stand-in.
+            pictureOnly: nativeSilentRef.current,
+          }).recorder
         : new MediaRecorder(recordingStream, { audioBitsPerSecond: 128_000 });
       // Which splice implementation folds/cuts this take's checkpoints — audio-splice.ts's
       // in-memory buffer slicing for a normal take, video-splice.ts's canvas re-encode for a
