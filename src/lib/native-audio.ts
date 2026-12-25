@@ -44,7 +44,9 @@ export type NativeTake = {
 };
 
 type NativeAudioPlugin = {
-  start(options: { gain: number }): Promise<NativeInfo>;
+  /** `stage`: the record stage, where the app's engine plays the song itself: other apps lose
+   * audio focus (pause) so nothing else holds the headphones (engine 12+). */
+  start(options: { gain: number; stage?: boolean }): Promise<NativeInfo>;
   stop(): Promise<void>;
   getInfo(): Promise<NativeInfo>;
   loadBacking(options: { url: string }): Promise<{ durationSeconds: number }>;

@@ -27,6 +27,7 @@
  * is rebuilt.
  */
 
+import { pageAudioReport } from "@/lib/page-audio";
 import {
   hasNativeMonitor,
   NativeAudio,
@@ -90,25 +91,51 @@ export type LiveMonitor = {
 export async function openLiveMonitor(
   constraints: MediaTrackConstraints,
   onEnded?: () => void,
+  options?: { stage?: boolean },
 ): Promise<LiveMonitor> {
   if (hasNativeMonitor()) {
     // An older app (engine 3) has no leveller: it still gets the fixed gain.
     const levelled = (await nativeEngineVersion()) >= 4;
-    await NativeAudio.start({ gain: levelled ? NATIVE_MONITOR_GAIN : MONITOR_GAIN });
+    await NativeAudio.start({
+      gain: levelled ? NATIVE_MONITOR_GAIN : MONITOR_GAIN,
+      stage: options?.stage,
+    });
     // Once the streams have settled, what the phone gave the monitor (stream modes, the measured
     // mic-to-ears delay) goes to the server log, so a delay is diagnosed from real numbers; and
     // again when it closes, with the whole session's counts and the mic's level while singing.
-    // The engine may first wait in silence, up to 10s, for the direct path to the headphones
-    // (audio_engine.cpp waitForDirectLocked), so the report goes once it has opened.
+    // The engine may first wait in silence for the direct path to the headphones
+    // (audio_engine.cpp waitForDirectLocked). Still waiting at 2s: a "monitor-waiting" report
+    // with everything playing on the phone and in the page right then, i.e. who holds the
+    // headset. The "monitor" report goes once the engine has opened (directWaitMs set).
     const opened = Date.now();
-    const report = setTimeout(() => sendAudioDiagnostics("monitor"), 12000);
+    let checks = 0;
+    let waitingSent = false;
+    const report = setInterval(() => {
+      checks++;
+      NativeAudio.getInfo()
+        .then((info) => {
+          const waited = Number(info.directWaitMs ?? 0);
+          if (waited < 0) {
+            if (!waitingSent && checks >= 2) {
+              waitingSent = true;
+              sendAudioDiagnostics("monitor-waiting", pageAudioReport());
+            }
+            if (checks < 40) return;
+          } else if (checks < 3) {
+            return; // the streams' figures settle in their first seconds
+          }
+          clearInterval(report);
+          sendAudioDiagnostics("monitor", pageAudioReport());
+        })
+        .catch(() => clearInterval(report));
+    }, 1000);
     let stopped = false;
     return {
       resume: () => {},
       dispose: () => {
         if (stopped) return;
         stopped = true;
-        clearTimeout(report);
+        clearInterval(report);
         const seconds = Math.round((Date.now() - opened) / 1000);
         const last =
           seconds > 5 ? sendAudioDiagnostics("monitor-end", { seconds }) : Promise.resolve();

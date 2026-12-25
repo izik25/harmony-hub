@@ -92,8 +92,10 @@ import {
 } from "@/lib/latency-calibration";
 import { openLiveMonitor, type LiveMonitor } from "@/lib/live-monitor";
 import { outputLatencySeconds } from "@/lib/vocal-chain";
+import { hushPageAudio } from "@/lib/page-audio";
 import {
   hasNativeEngine,
+  hasNativeMonitor,
   monotonicOffset,
   NativeAudio,
   nativeOwnsMic,
@@ -340,9 +342,16 @@ function useMicCapture(active: boolean, monitor: boolean, nativeMic: boolean) {
     let handle: LiveMonitor | undefined;
 
     (async () => {
-      const opened = await openLiveMonitor(MONITOR_CONSTRAINTS, () => {
-        if (!cancelled) setRestartKey((k) => k + 1);
-      });
+      // Inside the app nothing of the page's may play into the headphones while the engine asks
+      // Android for their direct path (page-audio.ts): it is refused for as long as anything does.
+      if (hasNativeMonitor()) await hushPageAudio();
+      const opened = await openLiveMonitor(
+        MONITOR_CONSTRAINTS,
+        () => {
+          if (!cancelled) setRestartKey((k) => k + 1);
+        },
+        { stage: true },
+      );
       if (cancelled) {
         opened.dispose();
         return;
@@ -1514,6 +1523,9 @@ function RecordPage() {
     const video = videoRef.current;
     if (video) {
       video.currentTime = segmentStart;
+      // A native take's song comes from the app: this play() mustn't reach the headphones and
+      // take their direct path from the engine while it is still asking for it.
+      if (nativeEligible) video.muted = true;
       video.play().catch(() => {});
       video.pause();
     }
@@ -1803,8 +1815,10 @@ function RecordPage() {
   useEffect(() => {
     if (!stageTrackUrl) return;
     let cancelled = false;
-    hasNativeEngine().then((ok) => {
+    hasNativeEngine().then(async (ok) => {
       if (!ok || cancelled) return;
+      await hushPageAudio(); // as the monitor does: the engine opens with the song loaded
+      if (cancelled) return;
       NativeAudio.loadBacking({ url: stageTrackUrl })
         .then(({ durationSeconds }) => {
           console.info("[native] backing loaded", durationSeconds);

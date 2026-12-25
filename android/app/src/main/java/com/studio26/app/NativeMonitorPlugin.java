@@ -5,7 +5,9 @@ import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.media.AudioDeviceCallback;
+import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
+import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
@@ -46,7 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class NativeMonitorPlugin extends Plugin {
 
     /** What the site checks before using anything past the monitor. */
-    private static final int ENGINE_VERSION = 11;
+    private static final int ENGINE_VERSION = 12;
 
     static {
         System.loadLibrary("native-monitor");
@@ -193,8 +195,32 @@ public class NativeMonitorPlugin extends Plugin {
         else call.reject("Microphone permission denied");
     }
 
+    // Taken while you hear yourself: every other app that plays (music, a video, a game) pauses,
+    // so nothing else holds the headset when the engine asks Android for its direct path.
+    private AudioFocusRequest focus;
+    private int focusResult = -1;
+
+    private void takeFocus() {
+        if (focus != null || audioManager == null) return;
+        focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            .setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build())
+            .setOnAudioFocusChangeListener(change -> {})
+            .build();
+        focusResult = audioManager.requestAudioFocus(focus);
+    }
+
+    private void dropFocus() {
+        if (focus == null || audioManager == null) return;
+        audioManager.abandonAudioFocusRequest(focus);
+        focus = null;
+    }
+
     private void startMonitor(PluginCall call) {
         float gain = call.getFloat("gain", 1f);
+        if (Boolean.TRUE.equals(call.getBoolean("stage", false))) takeFocus();
         if (nativeMonitor(true, gain)) call.resolve(info());
         else call.reject("Could not open the audio streams");
     }
@@ -222,6 +248,7 @@ public class NativeMonitorPlugin extends Plugin {
     @PluginMethod
     public void stop(PluginCall call) {
         nativeMonitor(false, 1f);
+        dropFocus();
         call.resolve();
     }
 
@@ -325,6 +352,10 @@ public class NativeMonitorPlugin extends Plugin {
         ret.put("backingRate", v[28]);
         ret.put("outputRetries", v[29]);
         ret.put("directWaitMs", v[30]);
+        // A call or a voice chat (MODE_IN_COMMUNICATION, a live room's WebRTC) keeps the phone's
+        // audio off the direct paths whatever plays.
+        ret.put("audioMode", audioManager != null ? audioManager.getMode() : -1);
+        ret.put("focusResult", focusResult);
         ret.put("players", players());
         ret.put("route", route());
         ret.put("device", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL);

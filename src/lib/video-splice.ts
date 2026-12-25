@@ -55,6 +55,8 @@ async function captureSequence(segments: Segment[]): Promise<{ blob: Blob; secon
   if (!ctx) throw new Error("videoSynthCanvasUnavailable");
 
   const audioCtx = new AudioContext();
+  // Renders in real time: the app's hush before its audio engine opens leaves it running (page-audio.ts).
+  (audioCtx as AudioContext & { __keepRunning?: boolean }).__keepRunning = true;
   const dest = audioCtx.createMediaStreamDestination();
   // Every source stays connected for the whole session — only one is ever actually playing
   // (the rest are paused/not-yet-started), so there's no mixing/overlap to worry about.
@@ -206,6 +208,8 @@ export async function renderPerformanceVideo(params: {
   camVideo.muted = true;
 
   const audioCtx = new AudioContext();
+  // Renders in real time: the app's hush before its audio engine opens leaves it running (page-audio.ts).
+  (audioCtx as AudioContext & { __keepRunning?: boolean }).__keepRunning = true;
   let audioBuffer: AudioBuffer;
   try {
     audioBuffer = await audioCtx.decodeAudioData(await params.mixedAudioBlob.arrayBuffer());

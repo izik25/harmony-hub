@@ -120,6 +120,8 @@ export async function renderCoverVideo(params: {
   const cover = await loadImage(params.coverUrl);
 
   const audioCtx = new AudioContext();
+  // Renders in real time: the app's hush before its audio engine opens leaves it running (page-audio.ts).
+  (audioCtx as AudioContext & { __keepRunning?: boolean }).__keepRunning = true;
   const source = audioCtx.createMediaElementSource(audio);
   const dest = audioCtx.createMediaStreamDestination();
   source.connect(dest);

@@ -19,6 +19,7 @@ import { detectServerLanguage } from "../functions/locale";
 import i18n, { isRTL, loadLanguage, reconcileClientLanguage } from "../lib/i18n";
 import { Toaster } from "../components/ui/sonner";
 import { BLANK_POSTER_SCRIPT } from "../lib/video-poster";
+import { PAGE_AUDIO_SCRIPT } from "../lib/page-audio";
 import { DirectionProvider } from "@radix-ui/react-direction";
 
 const PUBLIC_PATHS = new Set(["/login", "/signup", "/welcome"]);
@@ -155,6 +156,7 @@ function RootShell({ children }: { children: ReactNode }) {
       <head>
         <HeadContent />
         <script dangerouslySetInnerHTML={{ __html: BLANK_POSTER_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: PAGE_AUDIO_SCRIPT }} />
       </head>
       <body>
         <I18nextProvider i18n={requestI18n}>{children}</I18nextProvider>

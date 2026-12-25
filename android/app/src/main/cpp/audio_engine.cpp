@@ -803,10 +803,11 @@ bool neededLocked() {
 // reopened to ask again: every ask was seconds of silence in the singer's ears, and the owner
 // heard the monitor cutting out (2026-12-25). Now the engine asks before it makes any sound: an
 // output that isn't direct is closed again unstarted (an unstarted stream doesn't keep the mixer
-// awake), and it asks every half second until the headset is free. Only after kDirectWaitSeconds
+// awake), and it asks every half second until the headset is free (the page hushes its own audio
+// first, page-audio.ts; other apps lose audio focus). Only after kDirectWaitSeconds
 // with no luck does it open on the mixer, and then it stays there: once you hear yourself, the
 // stream is never closed to ask again. A take that starts meanwhile opens at once.
-constexpr double kDirectWaitSeconds = 10;
+constexpr double kDirectWaitSeconds = 30;
 
 bool waitForDirectLocked() {
     if (gWaitingForDirect) return true;
