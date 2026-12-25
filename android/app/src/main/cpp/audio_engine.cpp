@@ -317,7 +317,8 @@ public:
     std::atomic<int64_t> monitorSkips{0};    // backlog skips (each one a stall the voice jumped)
     std::atomic<int64_t> mixOverSamples{0};  // mix samples that would have gone past full scale
     std::atomic<float> mixGainMin{1};        // the mix limiter's deepest cut
-    std::atomic<int> outputRetries{0};       // reopens asking again for the direct output path
+    std::atomic<int> outputRetries{0};       // silent asks for the direct path before the open
+    std::atomic<int> directWaitMs{-1};       // how long the open waited for it; -1 = still waiting
     // A pair (mic frame index, output frame index) the monitor just joined: the mic frame that
     // went out as that output frame. Both stream timestamps turn it into the real mic-to-ears
     // delay (monitorLatencyLocked).
@@ -604,10 +605,9 @@ std::unique_ptr<Backing> gLoading;   // being decoded
 int64_t gLoadingSkip = 0;            // leading frames still to drop (negative first timestamp)
 bool gLoadingFirst = true;
 int gLoadEpoch = 0;                  // bumped by every begin and unload: a commit from before is stale
-int gOpenSerial = 0;                 // bumped by every open: a pending retry from before is stale
-int gExclusiveTries = 0;             // fast-path retries in this session (reset on a full close)
+bool gWaitingForDirect = false;      // a silent wait for the direct output path is running
 bool neededLocked();
-bool openLocked();
+bool openLocked(bool directOnly = false);
 
 // The segment being recorded, filled by the writer thread from the FIFO.
 std::mutex gSegLock;
@@ -717,12 +717,23 @@ bool openOutputLocked(int variant) {
     return true;
 }
 
-bool openLocked() {
+// directOnly: only the direct (exclusive) output path will do; anything else is closed again
+// before a sound is made, and false comes back (waitForDirectLocked asks again).
+bool openLocked(bool directOnly) {
     closeLocked();
     Engine &e = engine();
 
+    if (directOnly) {
+        if (!openOutputLocked(0)) return false;
+        if (gOutput->getSharingMode() != oboe::SharingMode::Exclusive) {
+            gOutput->close();
+            gOutput.reset();
+            return false;
+        }
+    }
+
     // The first variant that gets the fast path; if none does, the first one again.
-    int got = -1;
+    int got = directOnly ? 0 : -1;
     for (int v = 0; v < 3 && got < 0; v++) {
         if (v == 1) std::this_thread::sleep_for(std::chrono::milliseconds(150));  // a slot freeing up
         if (!openOutputLocked(v)) continue;
@@ -778,38 +789,6 @@ bool openLocked() {
          gOutput->getSharingMode() == oboe::SharingMode::Exclusive ? "exclusive" : "shared",
          mmapUsed(gOutput.get()));
 
-    // The direct (exclusive) path to the headphones is ~20ms faster than Android's mixer on a USB
-    // headset (11ms against 35ms mic-to-ears, 2026-12-24), but a USB headset takes one stream at a
-    // time: while anything else plays into it, or for ~3s after (Android's standby), the direct
-    // path is refused and the mixer is handed out instead. Our own shared stream is one of those
-    // "anything else": while it plays, the mixer keeps the headset, so closing it and asking at
-    // once is refused every time (app 1.8/1.9, 2026-12-24). So: close, let the mixer go to standby
-    // in silence, then ask. Up to three times, never while a segment is recording (each costs a
-    // few seconds without hearing yourself). A record press during the silence opens at once.
-    const int serial = ++gOpenSerial;
-    if (gOutput->getSharingMode() != oboe::SharingMode::Exclusive && gExclusiveTries < 3) {
-        static constexpr int kWait = 4;     // seconds on the mixer first (the 3s diag sees it)
-        static constexpr int kSilence = 4;  // Android puts an idle mixer to standby after 3s
-        gExclusiveTries++;
-        std::thread([serial] {
-            std::this_thread::sleep_for(std::chrono::seconds(kWait));
-            {
-                std::lock_guard<std::mutex> lock(gLock);
-                if (serial != gOpenSerial || !isOpenLocked() || !neededLocked()) return;
-                if (engine().recording.load()) return;
-                if (gOutput->getSharingMode() == oboe::SharingMode::Exclusive) return;
-                LOGI("closing to let the mixer free the headset");
-                engine().outputRetries.fetch_add(1);
-                closeLocked();
-            }
-            std::this_thread::sleep_for(std::chrono::seconds(kSilence));
-            std::lock_guard<std::mutex> lock(gLock);
-            // Anything that opened meanwhile (a record press) bumped the serial: that open stands.
-            if (serial != gOpenSerial || isOpenLocked() || !neededLocked()) return;
-            LOGI("asking again for the direct output path");
-            if (!openLocked()) engine().reopenSoon();
-        }).detach();
-    }
     return true;
 }
 
@@ -817,21 +796,86 @@ bool neededLocked() {
     return gWantMonitor || gBacking || engine().recording.load();
 }
 
+// The direct (exclusive) path to the headphones is ~20ms faster than Android's mixer on a USB
+// headset (11ms against 35ms mic-to-ears, 2026-12-24), but a USB headset takes one stream at a
+// time: while anything plays into it, or for ~3s after (Android's standby), the direct path is
+// refused and the mixer is handed out. Apps 1.8-1.10 opened on the mixer and then closed and
+// reopened to ask again: every ask was seconds of silence in the singer's ears, and the owner
+// heard the monitor cutting out (2026-12-25). Now the engine asks before it makes any sound: an
+// output that isn't direct is closed again unstarted (an unstarted stream doesn't keep the mixer
+// awake), and it asks every half second until the headset is free. Only after kDirectWaitSeconds
+// with no luck does it open on the mixer, and then it stays there: once you hear yourself, the
+// stream is never closed to ask again. A take that starts meanwhile opens at once.
+constexpr double kDirectWaitSeconds = 10;
+
+bool waitForDirectLocked() {
+    if (gWaitingForDirect) return true;
+    gWaitingForDirect = true;
+    engine().outputRetries.store(0);
+    engine().directWaitMs.store(-1);
+    const auto began = std::chrono::steady_clock::now();
+    std::thread([began] {
+        for (;;) {
+            {
+                std::lock_guard<std::mutex> lock(gLock);
+                Engine &e = engine();
+                const double waited =
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+                // Opened meanwhile (a record press) or no longer needed: the wait is over.
+                if (isOpenLocked() || !neededLocked()) {
+                    gWaitingForDirect = false;
+                    if (isOpenLocked()) e.directWaitMs.store(static_cast<int>(waited * 1000));
+                    return;
+                }
+                const bool last = waited >= kDirectWaitSeconds;
+                if (openLocked(!last) || last) {
+                    gWaitingForDirect = false;
+                    e.directWaitMs.store(static_cast<int>(waited * 1000));
+                    LOGI("opened after %.1fs, direct %d", waited,
+                         isOpenLocked() &&
+                             gOutput->getSharingMode() == oboe::SharingMode::Exclusive);
+                    return;
+                }
+                e.outputRetries.fetch_add(1);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        }
+    }).detach();
+    return true;
+}
+
+// Opens for the monitor or a loaded song: right away during a take, otherwise straight onto the
+// direct path (waitForDirectLocked).
+bool openWhenFreeLocked() {
+    if (engine().recording.load()) return openLocked();
+    if (openLocked(true)) {
+        engine().outputRetries.store(0);
+        engine().directWaitMs.store(0);
+        return true;
+    }
+    return waitForDirectLocked();
+}
+
 // Opens the stream if anything needs it, closes it if nothing does.
 bool refreshLocked() {
-    if (neededLocked()) return isOpenLocked() || openLocked();
+    if (neededLocked()) return isOpenLocked() || openWhenFreeLocked();
     if (isOpenLocked()) closeLocked();
     stopWriter();
-    gExclusiveTries = 0;
-    gOpenSerial++;
-    engine().outputRetries.store(0);
     return true;
 }
 
 void Engine::reopenSoon() {
     std::thread([] {
         std::lock_guard<std::mutex> lock(gLock);
-        if (neededLocked()) openLocked();
+        if (!neededLocked()) return;
+        // A lost stream (headphones pulled or plugged in): during a take straight back on whatever
+        // the phone gives, otherwise onto the direct path like any other open.
+        if (engine().recording.load()) {
+            openLocked();
+            return;
+        }
+        closeLocked();
+        openWhenFreeLocked();
     }).detach();
 }
 
@@ -1024,7 +1068,7 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(nativeInfo)(JNIEnv *env, jclass) {
     Engine &e = engine();
     const bool open = isOpenLocked();
     auto xr = open ? gOutput->getXRunCount() : oboe::ResultWithValue<int32_t>(oboe::Result::ErrorNull);
-    double v[30] = {
+    double v[31] = {
         streamLatencyMs(gInput),
         streamLatencyMs(gOutput),
         open ? (double) gOutput->getSampleRate() : -1,
@@ -1055,9 +1099,10 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(nativeInfo)(JNIEnv *env, jclass) {
         (double) e.mixGainMin.load(),
         gBacking ? (double) gBacking->sourceRate : -1,
         (double) e.outputRetries.load(),
+        (double) e.directWaitMs.load(),
     };
-    jdoubleArray arr = env->NewDoubleArray(30);
-    env->SetDoubleArrayRegion(arr, 0, 30, v);
+    jdoubleArray arr = env->NewDoubleArray(31);
+    env->SetDoubleArrayRegion(arr, 0, 31, v);
     return arr;
 }
 
@@ -1066,7 +1111,10 @@ JNIEXPORT void JNICALL JNI_FN(nativeSetInputDevice)(JNIEnv *, jclass, jint devic
     std::lock_guard<std::mutex> lock(gLock);
     if (gInputDeviceId == deviceId) return;
     gInputDeviceId = deviceId;
-    if (isOpenLocked() && !engine().recording.load()) openLocked();
+    if (isOpenLocked() && !engine().recording.load()) {
+        closeLocked();
+        openWhenFreeLocked();
+    }
 }
 
 // ---- Backing ------------------------------------------------------------------------------------

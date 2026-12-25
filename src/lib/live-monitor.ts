@@ -98,10 +98,10 @@ export async function openLiveMonitor(
     // Once the streams have settled, what the phone gave the monitor (stream modes, the measured
     // mic-to-ears delay) goes to the server log, so a delay is diagnosed from real numbers; and
     // again when it closes, with the whole session's counts and the mic's level while singing.
+    // The engine may first wait in silence, up to 10s, for the direct path to the headphones
+    // (audio_engine.cpp waitForDirectLocked), so the report goes once it has opened.
     const opened = Date.now();
-    const report = setTimeout(() => sendAudioDiagnostics("monitor"), 3000);
-    // After the engine's last ask for the direct output path (audio_engine.cpp: reopens at 8, 16, 24s).
-    const settled = setTimeout(() => sendAudioDiagnostics("monitor-settled"), 25000);
+    const report = setTimeout(() => sendAudioDiagnostics("monitor"), 12000);
     let stopped = false;
     return {
       resume: () => {},
@@ -109,7 +109,6 @@ export async function openLiveMonitor(
         if (stopped) return;
         stopped = true;
         clearTimeout(report);
-        clearTimeout(settled);
         const seconds = Math.round((Date.now() - opened) / 1000);
         const last =
           seconds > 5 ? sendAudioDiagnostics("monitor-end", { seconds }) : Promise.resolve();
